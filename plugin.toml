@@ -1,0 +1,11 @@
+id = "ccx-lang.ccx"
+name = "CCX"
+version = "0.1.0"
+description = "CCX language support: file detection, comments, indentation and highlighting."
+authors = []
+engines.openidea = "^1.0"
+
+categories = ["languages"]
+
+[[contributes.languages]]
+path = "languages/ccx.toml"

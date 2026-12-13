@@ -1,0 +1,11 @@
+id = "ccx"
+name = "CCX"
+extensions = ["ccx"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = true }
+# CCX keeps C's shape, so the C mode covers types, comments, strings, numbers
+# and operators. Its own keywords (heap, span, weak, foreach) and the
+# declaration prefixes (#attr[...], #tensor) are not highlighted yet; that
+# needs a syntax-provider component.
+ui-mode = "C"
