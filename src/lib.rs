@@ -90,8 +90,16 @@ fn lex(text: &str) -> Lexed {
             b'_' | b'a'..=b'z' | b'A'..=b'Z' => {
                 let end = word_end(bytes, i);
                 let word = &text[i..end];
-                if is_keyword(word) || (is_type_prefix(word) && starts_element_type(bytes, end)) {
-                    tokens.push(token(i..end, Highlight::Keyword));
+                let kind = if is_primitive_type(word) {
+                    // The C mode draws `int` with the builtin colour, not the keyword one.
+                    Some(Highlight::Builtin)
+                } else if is_keyword(word) || (is_type_prefix(word) && starts_element_type(bytes, end)) {
+                    Some(Highlight::Keyword)
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    tokens.push(token(i..end, kind));
                 }
                 i = end;
             }
@@ -113,47 +121,52 @@ fn word_end(bytes: &[u8], start: usize) -> usize {
     i
 }
 
+/// C's elementary types. The C mode paints these with the builtin colour
+/// (`PrimitiveType` is `standard(typeName)` in its grammar), which is one of
+/// the few colours it keeps apart from keywords — so keep it.
+fn is_primitive_type(word: &str) -> bool {
+    matches!(
+        word,
+        "void" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" | "bool" | "_Bool"
+    )
+}
+
 /// C's keywords (minus the C11 spellings CCX retired) plus CCX's own.
+///
+/// The IDE draws every keyword flavour — statement, modifier, definition,
+/// operator — in one colour, so this is a single class on purpose; only types
+/// and literals are set apart from it.
 fn is_keyword(word: &str) -> bool {
     matches!(
         word,
-        // Types, storage, qualifiers, statements: unchanged from C.
+        // Storage, qualifiers, declarations and statements: unchanged from C.
         "auto"
             | "break"
             | "case"
-            | "char"
             | "const"
             | "continue"
             | "default"
             | "do"
-            | "double"
             | "else"
             | "enum"
             | "extern"
-            | "float"
             | "for"
             | "goto"
             | "if"
             | "inline"
-            | "int"
-            | "long"
             | "register"
             | "restrict"
             | "return"
-            | "short"
-            | "signed"
             | "sizeof"
             | "static"
             | "struct"
             | "switch"
             | "typedef"
             | "union"
-            | "unsigned"
-            | "void"
             | "volatile"
             | "while"
-            // C23 spellings CCX adopts.
-            | "bool"
+            // C23 spellings CCX adopts. `true`, `false` and `nullptr` are
+            // literals, which the IDE paints in the keyword colour.
             | "true"
             | "false"
             | "nullptr"
@@ -307,28 +320,48 @@ mod tests {
         kinds(text).into_iter().filter(|(_, k)| *k == Highlight::Keyword).map(|(t, _)| t).collect()
     }
 
+    /// Elementary types, drawn with the builtin colour (not the keyword one).
+    fn types(text: &str) -> Vec<&str> {
+        kinds(text).into_iter().filter(|(_, k)| *k == Highlight::Builtin).map(|(t, _)| t).collect()
+    }
+
     fn attributes(text: &str) -> Vec<&str> {
         kinds(text).into_iter().filter(|(_, k)| *k == Highlight::Attribute).map(|(t, _)| t).collect()
     }
 
     #[test]
-    fn c_keywords_and_types_are_highlighted() {
+    fn types_and_keywords_keep_the_c_modes_two_colours() {
+        // The bug this guards: `int` shared the keyword colour, so a file read
+        // as one flat colour. The C mode draws elementary types as builtins.
         assert_eq!(
             kinds("static const int n = 3;"),
             [
                 ("static", Highlight::Keyword),
                 ("const", Highlight::Keyword),
-                ("int", Highlight::Keyword),
+                ("int", Highlight::Builtin),
                 ("3", Highlight::Number),
+            ]
+        );
+        assert_eq!(
+            kinds("void f(char c, unsigned int n) {}"),
+            [
+                ("void", Highlight::Builtin),
+                ("char", Highlight::Builtin),
+                ("unsigned", Highlight::Builtin),
+                ("int", Highlight::Builtin),
             ]
         );
     }
 
     #[test]
     fn c23_spellings_ccx_adopts() {
-        let words: Vec<&str> =
-            kinds("bool ok = true; nullptr; static_assert(1);").into_iter().map(|(t, _)| t).collect();
-        assert_eq!(words, ["bool", "true", "nullptr", "static_assert", "1"]);
+        // `bool` is a type; the literals keep the keyword colour, as in C.
+        assert_eq!(types("bool ok = true;"), ["bool"]);
+        assert_eq!(keywords("bool ok = true;"), ["true"]);
+        assert_eq!(
+            kinds("nullptr; static_assert(1);"),
+            [("nullptr", Highlight::Keyword), ("static_assert", Highlight::Keyword), ("1", Highlight::Number),]
+        );
     }
 
     #[test]
@@ -349,14 +382,16 @@ mod tests {
     #[test]
     fn heap_prefixes_colour_a_type_but_not_a_name_or_a_call() {
         // A type: `span int view`, `heap Point* p`, `weak heap Node* n`.
-        assert_eq!(keywords("span int view = f();"), ["span", "int"]);
+        assert_eq!(keywords("span int view = f();"), ["span"]);
+        assert_eq!(types("span int view = f();"), ["int"]);
         assert_eq!(keywords("heap Point* p;"), ["heap"]);
         assert_eq!(keywords("weak heap Node* n;"), ["weak", "heap"]);
         // Not a type: a call, an assignment, a member, a parameter, a name.
         assert!(keywords("span(1);").is_empty());
         assert!(keywords("heap = 5;").is_empty());
         assert!(keywords("x.heap = 5;").is_empty());
-        assert_eq!(keywords("int span;"), ["int"]);
+        assert!(keywords("int span;").is_empty());
+        assert_eq!(types("int span;"), ["int"]);
     }
 
     #[test]
@@ -386,7 +421,7 @@ mod tests {
 
     #[test]
     fn an_unterminated_string_stops_at_the_newline() {
-        assert_eq!(kinds("\"oops\nint x;"), [("\"oops", Highlight::String), ("int", Highlight::Keyword),]);
+        assert_eq!(kinds("\"oops\nint x;"), [("\"oops", Highlight::String), ("int", Highlight::Builtin),]);
     }
 
     #[test]

@@ -20,6 +20,17 @@ methods. The syntax is described in the [language reference](https://ccx-lang.gi
   - `heap`, `weak` and `span` — coloured where an element type follows, left as
     ordinary identifiers elsewhere, so `span(1)` stays a function call.
 
+Colours follow the C mode. The IDE draws every keyword flavour — statement,
+storage class, `struct`/`enum`, module word — in one colour by design, so this
+lexer reports one keyword class as well. What it keeps apart:
+
+- elementary types (`int`, `void`, `char`, `bool`, …) take the builtin colour,
+  the one the C grammar gives `PrimitiveType`;
+- `true`, `false` and `nullptr` keep the keyword colour the IDE gives literals;
+- `#attr[...]`, `#test` and `#mutate[...]` use the annotation colour. The C mode
+  colours `__attribute__` as a keyword; these are CCX's annotations, where an
+  annotation colour carries more.
+
 The plugin asks for no `network:`, `process:` or other capability: the
 `semantic-tokens`-style providers are not used, and a `syntax-provider` only
 receives the document text.
