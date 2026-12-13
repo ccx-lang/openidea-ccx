@@ -102,6 +102,18 @@ whose API is 1.22; raise it together with `engines.openidea` in `plugin.toml`.
 Build with a Rust toolchain that has the `wasm32-wasip2` target
 (`rustup target add wasm32-wasip2`).
 
+The **tool** and the **SDK** are independent, and only the SDK has to match the
+app. `openidea-plugin 0.1.60` (API 1.23) builds this plugin correctly: `build`
+runs cargo with this folder's `Cargo.toml`, and `check` reads the API off the
+wasm (`code: dist/plugin.wasm (162.0 KiB, plugin API 1.22)`). A newer tool is
+safe; a newer SDK is not. When the app moves to a new API, raise the `Cargo.toml`
+tag, `engines.openidea` and the plugin version together and rebuild — an
+installed package does not follow the app.
+
+Checked with `openidea-plugin 0.1.60` against a `0.1.59` app: `check .`,
+`build` and `pack` pass, and the package it writes has the same entries as the
+hand-made zip this repository used before.
+
 ## Install
 
 While the plugin is not in the marketplace:
@@ -121,9 +133,10 @@ wasm, packs `ccx-lang.ccx-<version>.oiplugin` and attaches it to the release.
 It runs nothing else — no lint, no e2e.
 
 - The tag must equal the `version` in `plugin.toml`, or the job stops.
-- `openidea-plugin` comes from the `SDK_TAG` release (`v0.1.59`), so the tool
-  builds against the same plugin API as `Cargo.toml`; the step falls back to
-  `cargo install --git --tag` if that release carries no tool.
+- `openidea-plugin` comes from the `SDK_TAG` release's asset, which is a
+  predictable place to find a prebuilt tool; its own API does not have to match
+  (see Build). The step falls back to `cargo install --git --tag` when that
+  release carries no tool.
 - Signing is optional here and required in practice: without the
   `OPENIDEA_PLUGIN_KEY` secret the package is unsigned and the marketplace
   refuses it (disk installs only warn). The secret holds what
