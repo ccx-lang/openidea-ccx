@@ -1,0 +1,25 @@
+[package]
+name = "openidea-plugin-ccx"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# A plugin builds on its own (target wasm32-wasip2), outside any IDE workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The SDK ships with the IDE, not crates.io. The tag must be the one whose
+# plugin API the app was built against: the host looks for the export by
+# version (`openidea:plugin/syntax-provider@1.22.0`), so a mismatched SDK
+# builds a wasm the app silently ignores. v0.1.59 is API 1.22.
+openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "v0.1.59" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

@@ -1,11 +1,16 @@
 id = "ccx-lang.ccx"
 name = "CCX"
 version = "0.1.0"
-description = "CCX language support: file detection, comments, indentation and highlighting."
+description = "CCX language support: file detection, comments, indentation, highlighting and folding."
 authors = []
-engines.openidea = "^1.0"
+engines.openidea = "^1.22"
 
 categories = ["languages"]
+
+# The `syntax-provider` export in src/lib.rs. Loaded when the first .ccx file
+# opens, not at startup.
+wasm = "dist/plugin.wasm"
+activation = ["on-language:ccx"]
 
 [[contributes.languages]]
 path = "languages/ccx.toml"

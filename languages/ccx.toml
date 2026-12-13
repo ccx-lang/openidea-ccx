@@ -4,8 +4,14 @@ extensions = ["ccx"]
 line-comment = "//"
 block-comment = ["/*", "*/"]
 indent = { tab-size = 4, insert-spaces = true }
-# CCX keeps C's shape, so the C mode covers types, comments, strings, numbers
-# and operators. Its own keywords (heap, span, weak, foreach) and the
-# declaration prefixes (#attr[...], #tensor) are not highlighted yet; that
-# needs a syntax-provider component.
-ui-mode = "C"
+
+# No `ui-mode`, no `tree-sitter`, both on purpose:
+# - the editor only asks a plugin for highlights when the language has no
+#   CodeMirror mode, so a `ui-mode` here would hide the plugin's own;
+# - a bundled grammar would outrank it the same way (its `highlights.scm` wins).
+# Highlighting and folding therefore come from this plugin's `syntax-provider`
+# (src/lib.rs), which knows C's tokens as well as CCX's.
+# `indent` still applies; `[editing]` covers what the C mode used to do.
+[editing]
+indent-after = [":"]
+dedent-after = ["return", "break", "continue", "goto", "case", "default"]

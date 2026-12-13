@@ -9,47 +9,89 @@ methods. The syntax is described in the [language reference](https://ccx-lang.gi
 ## What it does
 
 - Recognizes `.ccx` files as CCX.
-- Comment toggling (`//`, `/* */`) and a 4-space indent.
-- Highlighting, by borrowing the IDE's C mode.
+- Comment toggling (`//`, `/* */`), a 4-space indent, and `[editing]` rules for
+  continuing a line after `:` and dedenting after `return`, `break`, `case`, …
+- Highlighting and folding from the plugin's own lexer (`src/lib.rs`), which
+  covers C's tokens plus what C cannot know:
+  - the C23 spellings CCX adopts: `bool`, `true`, `false`, `nullptr`,
+    `static_assert`, `alignof`, `offsetof`, `unreachable`;
+  - `foreach`, and the module words `module`, `import`, `as`, `export`, `impl`;
+  - the `#` directives: `#attr[...]`, `#test`, `#mutate[...]`;
+  - `heap`, `weak` and `span` — coloured where an element type follows, left as
+    ordinary identifiers elsewhere, so `span(1)` stays a function call.
 
-No component, so the plugin asks for no `network:`, `process:` or other
-capability.
+The plugin asks for no `network:`, `process:` or other capability: the
+`semantic-tokens`-style providers are not used, and a `syntax-provider` only
+receives the document text.
+
+## Why the language definition sets neither `ui-mode` nor `tree-sitter`
+
+Both would win over the plugin's highlighting, and the plugin would then be
+dead weight:
+
+- the editor only requests a plugin's highlights when the language has **no**
+  CodeMirror mode, so `ui-mode = "C"` (what earlier versions used) makes the
+  request never happen;
+- a bundled tree-sitter grammar outranks an external provider the same way:
+  `SyntaxCache::highlights` tries the grammar's `highlights.scm` first, and a
+  plugin is only asked when that yields nothing.
+
+Since a plugin cannot ship a tree-sitter grammar, the lexer here has to cover
+C's tokens itself. That is the cost of highlighting CCX's own vocabulary.
 
 ## What it does not do yet
 
-The C mode does not know CCX's own vocabulary, so these are not highlighted:
+- **Structure view and navigation**: no outline (the panel stays empty), no
+  go-to-definition. `syntax-provider` can return an outline; recognizing
+  declarations is the next step.
+- **Completion, hover, diagnostics**: these need a language server for `ccx`.
+  The compiler already parses a module, so a server is a wrapper, not a
+  rewrite.
+- **Semantic colouring of identifiers**: telling a type from a variable needs
+  a parse, not a lexer. (`semantic-tokens` would not help either: the editor's
+  token-class map has no `keyword` entry, so a plugin cannot colour keywords
+  that way.)
 
-- the managed-heap and view keywords `heap`, `weak`, `span`, `foreach`;
-- declaration prefixes such as `#attr[...]` and `#tensor`;
-- the tensor operators `@`.
+## Build
 
-Highlighting them needs a `syntax-provider` component (a WebAssembly
-component that returns highlight tokens), which this plugin does not have
-yet. Completion, navigation and diagnostics need a language server for
-`ccx`; the compiler parses a module and can emit IR, so a server is the
-next step rather than a rewrite.
+The wasm component is built from `src/lib.rs`; `dist/` is not committed.
 
-The IDE parses its own languages with tree-sitter, but a plugin cannot ship
-a tree-sitter grammar, so borrowing the C mode is the step before a
-`syntax-provider`.
+```sh
+cargo test                      # the lexer, against the SDK's mock host
+cargo build --release --target wasm32-wasip2
+mkdir -p dist && cp target/wasm32-wasip2/release/openidea_plugin_ccx.wasm dist/plugin.wasm
+```
+
+`openidea-plugin build` does the same and validates the result.
+
+The SDK comes from the IDE repository, and **the tag must match the app's
+plugin API**: the host looks the export up by version
+(`openidea:plugin/syntax-provider@1.22.0`), so an SDK from another release
+builds a wasm the app ignores without an error. `Cargo.toml` pins `v0.1.59`,
+whose API is 1.22; raise it together with `engines.openidea` in `plugin.toml`.
+Build with a Rust toolchain that has the `wasm32-wasip2` target
+(`rustup target add wasm32-wasip2`).
 
 ## Install
 
 While the plugin is not in the marketplace:
 
 ```sh
-openidea-plugin check .          # says what a package would need
+openidea-plugin check .          # what a package would need, and the capabilities
 ```
 
-Then Settings › Plugins › _Install Plugin from Disk…_ and pick this folder,
-or _Install Plugin from Package File…_ for a packed `.oiplugin`.
+Then Settings › Plugins › _Install Plugin from Disk…_ and pick this folder
+(with `dist/plugin.wasm` built), or _Install Plugin from Package File…_ for a
+packed `.oiplugin`.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `plugin.toml` | The manifest: id `ccx-lang.ccx`, category `languages` |
+| `plugin.toml` | The manifest: id `ccx-lang.ccx`, category `languages`, `wasm`, `activation` |
 | `languages/ccx.toml` | The language definition, same format as the IDE's own `languages/<id>.toml` |
+| `src/lib.rs` | The lexer: `SyntaxProvider::highlights` and `::folding` |
+| `Cargo.toml` | The component's crate; the SDK is a git dependency pinned to the matching tag |
 
 ## Licence
 
