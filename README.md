@@ -39,6 +39,39 @@ sets apart, and the tag it is aiming at:
 A module path is not a field access: in `module app.main;` and
 `import app.util as u;` the dots stay plain, unlike in `p.x`.
 
+### Qualified names
+
+CCX allows one `::` (`qualified-name = identifier [ "::" identifier ]`), which
+reaches a module's exported functions, objects, enum constants and typedef
+names. The left is a namespace; the right is classified by shape, because the
+exporting module is another file:
+
+| the right of `::` | token | example |
+| --- | --- | --- |
+| followed by `(` | function | `abi::memcpy(d, s, n)` |
+| before a name or `*`, or after `struct`/`union`/`enum` | builtin (a type) | `types::BSS region`, `struct lib::Point` |
+| all capitals | constant | `types::BSS_INIT` |
+| anything else | variable | `abi::limit` |
+
+### Which classes show, and which do not
+
+The Islands themes set `--syn-type`, `--syn-variable`, `--syn-function-call`
+and `--syn-namespace` to the editor foreground, so those four are
+indistinguishable from plain text:
+
+| class | Islands Dark | Islands Light |
+| --- | --- | --- |
+| function | `#7cc0ff` | `#00627a` |
+| builtin | `#b0b0f0` | `#000080` |
+| property, constant | `#e0a0d6` | `#871094` |
+| attribute, macro | `#d6d17a` | `#9e880d` |
+| type, variable, function-call, namespace | `#e3e4e8` | `#080808` |
+
+That is why a qualified name uses `function` and `builtin` rather than
+`function-call` and `type`: the latter pair would show no colour at all. A plain
+`f()` stays `function-call`, uncoloured, exactly as the C mode leaves it; only
+the `abi::` form is made visible.
+
 Two things the C mode does that a plugin cannot:
 
 - **Escapes inside strings** (`"\n"`) get their own colour there. `Token`s must
@@ -155,6 +188,7 @@ follow `.github/workflows/registry.yml` in `l0ng-ai/openidea-plugins` and
 | `languages/ccx.toml` | The language definition, same format as the IDE's own `languages/<id>.toml` |
 | `src/lib.rs` | The lexer: `SyntaxProvider::highlights` and `::folding` |
 | `examples/tokens.rs` | `cargo run --example tokens`: the tokens of a sample CCX file |
+| `examples/qualified.rs` | `cargo run --example qualified`: the same for `abi::memcpy` and friends |
 | `.github/workflows/release.yml` | The release job: tag → wasm → signed `.oiplugin` on the release |
 | `Cargo.toml` | The component's crate; the SDK is a git dependency pinned to the matching tag |
 

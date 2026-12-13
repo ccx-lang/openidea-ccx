@@ -25,6 +25,26 @@
 //!
 //! The annotations and those prefixes get the annotation colour (the IDE's
 //! `decorator`), so what CCX adds reads differently from C's keywords.
+//!
+//! # Which classes actually show
+//!
+//! The editor's palette sets `--syn-type`, `--syn-variable`, `--syn-function-call`
+//! and `--syn-namespace` to `--fg-editor` — the text colour — in both Islands
+//! themes, so those four look like plain text. Naming a class that is invisible
+//! buys nothing, which is why a qualified name (below) uses `Function` and
+//! `Builtin` instead of `FunctionCall` and `Type`:
+//!
+//! | class | Islands Dark | Islands Light | shows |
+//! | --- | --- | --- | --- |
+//! | `function` | `#7cc0ff` | `#00627a` | yes |
+//! | `builtin` | `#b0b0f0` | `#000080` | yes |
+//! | `property`, `constant` | `#e0a0d6` | `#871094` | yes |
+//! | `attribute`, `macro` | `#d6d17a` | `#9e880d` | yes |
+//! | `type`, `variable`, `function-call`, `namespace` | `#e3e4e8` | `#080808` | no — the text colour |
+//!
+//! A plain `f()` therefore stays `FunctionCall` (uncoloured, as in the C mode),
+//! while `abi::memcpy()` is `Function`: reaching into another module is what
+//! those calls have in common, and the colour makes them visible.
 
 use openidea_plugin::syntax::{Fold, Highlight, SyntaxProvider, Token, bracket_folds};
 use openidea_plugin::{Error, Invocation, Plugin, register_plugin};
@@ -125,7 +145,15 @@ fn lex(text: &str) -> Lexed {
                 if matches!(word, "module" | "import") {
                     module_path = true;
                 }
-                if let Some(kind) = word_kind(bytes, text, i, end) {
+                let kind = if starts_qualifier(bytes, end) {
+                    // The left of `::` names a module: `abi::memcpy`.
+                    Some(Highlight::Namespace)
+                } else if after_qualifier(bytes, i) {
+                    qualified_kind(bytes, text, i, end)
+                } else {
+                    word_kind(bytes, text, i, end)
+                };
+                if let Some(kind) = kind {
                     tokens.push(token(i..end, kind));
                 }
                 i = end;
@@ -139,6 +167,87 @@ fn lex(text: &str) -> Lexed {
         }
     }
     Lexed { tokens, literals }
+}
+
+/// `abi::` — a word before `::` names a module (`qualified-name =
+/// identifier [ "::" identifier ]` in the language reference: one level).
+fn starts_qualifier(bytes: &[u8], from: usize) -> bool {
+    let mut i = from;
+    while bytes.get(i).is_some_and(|b| *b == b' ' || *b == b'\t') {
+        i += 1;
+    }
+    bytes.get(i) == Some(&b':') && bytes.get(i + 1) == Some(&b':')
+}
+
+/// Whether the word at `start` follows a `::`.
+fn after_qualifier(bytes: &[u8], start: usize) -> bool {
+    let mut i = start;
+    while i > 0 && matches!(bytes[i - 1], b' ' | b'\t') {
+        i -= 1;
+    }
+    i >= 2 && bytes[i - 1] == b':' && bytes[i - 2] == b':'
+}
+
+/// The right of `::`. CCX lets one qualifier reach a module's exported
+/// functions, objects, enum constants and typedef names, and the exporting
+/// module is another file — so this goes by shape, which is why the classes
+/// differ from what a parse of this file alone could say.
+///
+/// `Function` and `Builtin` rather than `FunctionCall` and `Type`: the IDE
+/// paints those two as the editor foreground, so a qualified name would show
+/// no colour at all (see the module docs).
+fn qualified_kind(bytes: &[u8], text: &str, start: usize, end: usize) -> Option<Highlight> {
+    let word = &text[start..end];
+    if is_primitive_type(word) || is_keyword(word) {
+        return word_kind(bytes, text, start, end);
+    }
+    if starts_call(bytes, end) {
+        // `abi::memcpy(` — a call into another module.
+        return Some(Highlight::Function);
+    }
+    // A type: `struct lib::Counter`, `types::BSS region`, `types::BSS*`.
+    if word_before(bytes, text, start).is_some_and(|w| matches!(w, "struct" | "union" | "enum"))
+        || starts_declared_name(bytes, end)
+    {
+        return Some(Highlight::Builtin);
+    }
+    if is_constant_name(word) {
+        return Some(Highlight::Constant);
+    }
+    Some(Highlight::Variable)
+}
+
+/// The word before `start`, skipping blanks: `struct` in `struct lib::Counter`.
+fn word_before<'a>(bytes: &[u8], text: &'a str, start: usize) -> Option<&'a str> {
+    let mut i = start;
+    while i > 0 && bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    if i == 0 || !is_ident_byte(bytes[i - 1]) {
+        return None;
+    }
+    let end = i;
+    let mut begin = end;
+    while begin > 0 && is_ident_byte(bytes[begin - 1]) {
+        begin -= 1;
+    }
+    Some(&text[begin..end])
+}
+
+/// Whether what follows `from` begins a declared name — an identifier or a
+/// `*`. In `types::BSS region` that is `region`, so `BSS` reads as a type.
+fn starts_declared_name(bytes: &[u8], from: usize) -> bool {
+    let mut i = from;
+    while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+        i += 1;
+    }
+    bytes.get(i).is_some_and(|b| matches!(b, b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'*'))
+}
+
+/// `MODE_ON`, `BSS`: C's enum-constant convention.
+fn is_constant_name(word: &str) -> bool {
+    word.chars().any(|c| c.is_ascii_uppercase())
+        && word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// The colour of the word at `start..end`, or `None` for a plain identifier,
@@ -555,6 +664,32 @@ mod tests {
             assert!(token.range.start < token.range.end, "{token:?} is empty");
             assert!(text.is_char_boundary(token.range.start) && text.is_char_boundary(token.range.end));
         }
+    }
+
+    #[test]
+    fn qualified_names_colour_both_sides() {
+        // The left names a module, so it is a namespace.
+        assert_eq!(only("abi::memcpy(d, s, n);", Highlight::Namespace), ["abi"]);
+        // The right is shaped by what it is: a call, a type, a constant, a variable.
+        assert_eq!(only("abi::memcpy(d, s, n);", Highlight::Function), ["memcpy"]);
+        assert_eq!(only("types::BSS region;", Highlight::Builtin), ["BSS"]);
+        assert_eq!(only("struct types::Point p;", Highlight::Builtin), ["Point"]);
+        assert_eq!(only("types::BSS_INIT;", Highlight::Constant), ["BSS_INIT"]);
+        assert_eq!(only("use(abi::limit);", Highlight::Variable), ["limit"]);
+        // One of each, in a declaration and in a call.
+        assert_eq!(
+            kinds("types::BSS region = types::BSS_INIT;"),
+            [
+                ("types", Highlight::Namespace),
+                ("BSS", Highlight::Builtin),
+                ("types", Highlight::Namespace),
+                ("BSS_INIT", Highlight::Constant),
+            ]
+        );
+        // Blanks around `::` do not matter.
+        assert_eq!(only("abi :: memcpy(x);", Highlight::Function), ["memcpy"]);
+        // A qualified name is not a module path: the dots rule stays separate.
+        assert_eq!(only("module a.b;\ntypes::BSS c;", Highlight::Builtin), ["BSS"]);
     }
 
     #[test]
