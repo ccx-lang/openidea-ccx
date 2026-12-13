@@ -4,12 +4,27 @@
 //! the IDE's C mode cannot be used here, because asking for one (`ui-mode`)
 //! stops the editor from requesting a plugin's highlights at all.
 //!
+//! Colours follow what the C mode does. That mode highlights through
+//! lezer-cpp and the IDE's highlight style (`src/editor/core/cm/highlight.ts`),
+//! which the tokens here aim at:
+//!
+//! | what the C mode calls it | tag | this lexer's `Highlight` |
+//! | --- | --- | --- |
+//! | `PrimitiveType` | `standard(typeName)` | [`Highlight::Builtin`] |
+//! | every keyword flavour | `keyword`… | [`Highlight::Keyword`] |
+//! | `FunctionDeclarator/Identifier` | `function(definition(…))` | [`Highlight::Function`] |
+//! | `CallExpression/Identifier` | `function(variableName)` | [`Highlight::FunctionCall`] |
+//! | `FieldIdentifier` | `propertyName` | [`Highlight::Property`] |
+//!
 //! On top of C it knows CCX's own vocabulary: the C23 spellings CCX adopts
 //! (`bool`, `true`, `false`, `nullptr`, `static_assert`, `alignof`,
 //! `offsetof`, `unreachable`), `foreach`, the module words, the `#` directives
 //! (`#attr[...]`, `#test`, `#mutate[...]`) and the managed-heap type prefixes
-//! `heap`, `weak` and `span` — which are keywords only where an element type
+//! `heap`, `weak` and `span` — which are prefixes only where an element type
 //! can follow, as the language reference describes (`span(1)` is a call).
+//!
+//! The annotations and those prefixes get the annotation colour (the IDE's
+//! `decorator`), so what CCX adds reads differently from C's keywords.
 
 use openidea_plugin::syntax::{Fold, Highlight, SyntaxProvider, Token, bracket_folds};
 use openidea_plugin::{Error, Invocation, Plugin, register_plugin};
@@ -37,6 +52,12 @@ impl SyntaxProvider for Ccx {
 
 register_plugin!(Ccx, syntax);
 
+/// The tokens of `text`, for `cargo run --example tokens`: the same list
+/// `highlights` returns, without the plugin runtime.
+pub fn tokens(text: &str) -> Vec<Token> {
+    lex(text).tokens
+}
+
 struct Lexed {
     tokens: Vec<Token>,
     /// Strings and comments, in order: braces inside them do not fold.
@@ -51,6 +72,9 @@ fn lex(text: &str) -> Lexed {
     let bytes = text.as_bytes();
     let mut tokens = Vec::new();
     let mut literals = Vec::new();
+    // `module app.main;` is a path, not a field access: while a statement
+    // names a module or an import, its dots stay plain.
+    let mut module_path = false;
     let mut i = 0;
     while i < bytes.len() {
         let byte = bytes[i];
@@ -87,30 +111,67 @@ fn lex(text: &str) -> Lexed {
                 tokens.push(token(i..end, Highlight::Number));
                 i = end;
             }
+            // `x.field` and `x->field`: the C mode tags a field as a property.
+            b'.' | b'>'
+                if (byte == b'.' || i > 0 && bytes[i - 1] == b'-') && !module_path && starts_word(bytes, i + 1) =>
+            {
+                let end = word_end(bytes, i + 1);
+                tokens.push(token(i + 1..end, Highlight::Property));
+                i = end;
+            }
             b'_' | b'a'..=b'z' | b'A'..=b'Z' => {
                 let end = word_end(bytes, i);
                 let word = &text[i..end];
-                let kind = if is_primitive_type(word) {
-                    // The C mode draws `int` with the builtin colour, not the keyword one.
-                    Some(Highlight::Builtin)
-                } else if is_keyword(word) || (is_type_prefix(word) && starts_element_type(bytes, end)) {
-                    Some(Highlight::Keyword)
-                } else {
-                    None
-                };
-                if let Some(kind) = kind {
+                if matches!(word, "module" | "import") {
+                    module_path = true;
+                }
+                if let Some(kind) = word_kind(bytes, text, i, end) {
                     tokens.push(token(i..end, kind));
                 }
                 i = end;
             }
-            _ => i += 1,
+            _ => {
+                if matches!(byte, b'\n' | b';') {
+                    module_path = false;
+                }
+                i += 1;
+            }
         }
     }
     Lexed { tokens, literals }
 }
 
+/// The colour of the word at `start..end`, or `None` for a plain identifier,
+/// which the C mode leaves in the text colour.
+fn word_kind(bytes: &[u8], text: &str, start: usize, end: usize) -> Option<Highlight> {
+    let word = &text[start..end];
+    if is_primitive_type(word) {
+        // `PrimitiveType` is `standard(typeName)` in the C grammar: the builtin colour.
+        return Some(Highlight::Builtin);
+    }
+    if is_keyword(word) {
+        return Some(Highlight::Keyword);
+    }
+    if is_type_prefix(word) && starts_element_type(bytes, end) {
+        // CCX's managed types get the annotation colour, so they stand out
+        // from C's keywords in both themes.
+        return Some(Highlight::Attribute);
+    }
+    if starts_call(bytes, end) {
+        // A name before `(`: the C mode splits a declarator from a call with
+        // its parse tree, a lexer with the words before it.
+        let kind = if declares_function(bytes, text, start) { Highlight::Function } else { Highlight::FunctionCall };
+        return Some(kind);
+    }
+    None
+}
+
 fn is_ident_byte(byte: u8) -> bool {
     byte == b'_' || byte.is_ascii_alphanumeric()
+}
+
+fn starts_word(bytes: &[u8], from: usize) -> bool {
+    bytes.get(from).is_some_and(|b| matches!(b, b'_' | b'a'..=b'z' | b'A'..=b'Z'))
 }
 
 fn word_end(bytes: &[u8], start: usize) -> usize {
@@ -134,8 +195,8 @@ fn is_primitive_type(word: &str) -> bool {
 /// C's keywords (minus the C11 spellings CCX retired) plus CCX's own.
 ///
 /// The IDE draws every keyword flavour — statement, modifier, definition,
-/// operator — in one colour, so this is a single class on purpose; only types
-/// and literals are set apart from it.
+/// operator — in one colour, so this is a single class on purpose; only types,
+/// literals and the two roles a name can take are set apart from it.
 fn is_keyword(word: &str) -> bool {
     matches!(
         word,
@@ -190,14 +251,61 @@ fn is_type_prefix(word: &str) -> bool {
     matches!(word, "heap" | "weak" | "span")
 }
 
-/// Whether an element type can begin at `from`: an identifier or a `*`. A `(`
-/// there makes it a call instead (`span(1)` calls the function `span`).
+/// Whether an element type can begin at `from`: a word or a `*`. A `(` there
+/// makes it a call instead (`span(1)` calls the function `span`).
 fn starts_element_type(bytes: &[u8], from: usize) -> bool {
     let mut i = from;
     while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
         i += 1;
     }
     bytes.get(i).is_some_and(|b| matches!(b, b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'*'))
+}
+
+/// Whether a `(` follows at `from`, ignoring blanks: a call or a declarator.
+fn starts_call(bytes: &[u8], from: usize) -> bool {
+    let mut i = from;
+    while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+        i += 1;
+    }
+    bytes.get(i) == Some(&b'(')
+}
+
+/// Whether the name at `start` declares a function rather than calling one:
+/// `int f(`, `char* f(`, `struct Point f(` say yes; `x = f(`, `return f(`,
+/// `g(f(` say no. Two words back is enough — `struct Point make(`.
+fn declares_function(bytes: &[u8], text: &str, start: usize) -> bool {
+    let mut i = start;
+    let mut seen = 0;
+    while i > 0 {
+        i -= 1;
+        let byte = bytes[i];
+        if matches!(byte, b'\n' | b';' | b'{' | b'}' | b'(' | b',' | b'=' | b'[') {
+            return false;
+        }
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'*' {
+            return true;
+        }
+        if !is_ident_byte(byte) {
+            return false;
+        }
+        let mut begin = i;
+        while begin > 0 && is_ident_byte(bytes[begin - 1]) {
+            begin -= 1;
+        }
+        let word = &text[begin..=i];
+        if is_primitive_type(word) || is_type_prefix(word) || matches!(word, "struct" | "union" | "enum") {
+            return true;
+        }
+        seen += 1;
+        if seen >= 2 {
+            return false;
+        }
+        i = begin;
+    }
+    false
 }
 
 fn line_end(bytes: &[u8], start: usize) -> usize {
@@ -221,6 +329,9 @@ fn block_comment_end(bytes: &[u8], start: usize) -> usize {
 
 /// A quoted literal. An unterminated one stops at the newline, so a stray
 /// quote cannot paint the rest of the file.
+///
+/// Escapes inside it are not a second token: `Token`s must not overlap, so the
+/// nesting the C mode gets from decorations is out of reach here.
 fn quoted_end(bytes: &[u8], start: usize, quote: u8) -> usize {
     let mut i = start + 1;
     while i < bytes.len() {
@@ -241,7 +352,7 @@ fn directive_end(bytes: &[u8], start: usize) -> usize {
     while bytes.get(i).is_some_and(|b| *b == b' ' || *b == b'\t') {
         i += 1;
     }
-    if !bytes.get(i).is_some_and(|b| matches!(b, b'_' | b'a'..=b'z' | b'A'..=b'Z')) {
+    if !starts_word(bytes, i) {
         return start + 1;
     }
     let name_end = word_end(bytes, i);
@@ -315,18 +426,8 @@ mod tests {
         lex(text).tokens.into_iter().map(|t| (&text[t.range], t.kind)).collect()
     }
 
-    /// Only the keywords: what the C mode would colour, or fail to.
-    fn keywords(text: &str) -> Vec<&str> {
-        kinds(text).into_iter().filter(|(_, k)| *k == Highlight::Keyword).map(|(t, _)| t).collect()
-    }
-
-    /// Elementary types, drawn with the builtin colour (not the keyword one).
-    fn types(text: &str) -> Vec<&str> {
-        kinds(text).into_iter().filter(|(_, k)| *k == Highlight::Builtin).map(|(t, _)| t).collect()
-    }
-
-    fn attributes(text: &str) -> Vec<&str> {
-        kinds(text).into_iter().filter(|(_, k)| *k == Highlight::Attribute).map(|(t, _)| t).collect()
+    fn only(text: &str, kind: Highlight) -> Vec<&str> {
+        kinds(text).into_iter().filter(|(_, k)| *k == kind).map(|(t, _)| t).collect()
     }
 
     #[test]
@@ -342,22 +443,14 @@ mod tests {
                 ("3", Highlight::Number),
             ]
         );
-        assert_eq!(
-            kinds("void f(char c, unsigned int n) {}"),
-            [
-                ("void", Highlight::Builtin),
-                ("char", Highlight::Builtin),
-                ("unsigned", Highlight::Builtin),
-                ("int", Highlight::Builtin),
-            ]
-        );
+        assert_eq!(only("void f(char c, unsigned int n) {}", Highlight::Builtin), ["void", "char", "unsigned", "int"]);
     }
 
     #[test]
     fn c23_spellings_ccx_adopts() {
         // `bool` is a type; the literals keep the keyword colour, as in C.
-        assert_eq!(types("bool ok = true;"), ["bool"]);
-        assert_eq!(keywords("bool ok = true;"), ["true"]);
+        assert_eq!(only("bool ok = true;", Highlight::Builtin), ["bool"]);
+        assert_eq!(only("bool ok = true;", Highlight::Keyword), ["true"]);
         assert_eq!(
             kinds("nullptr; static_assert(1);"),
             [("nullptr", Highlight::Keyword), ("static_assert", Highlight::Keyword), ("1", Highlight::Number),]
@@ -365,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn ccx_vocabulary_the_c_mode_lacks() {
+    fn ccx_keywords_the_c_mode_lacks() {
         assert_eq!(kinds("foreach (x in xs) {}"), [("foreach", Highlight::Keyword)]);
         assert_eq!(
             kinds("export module m; import n as o; impl s;"),
@@ -380,27 +473,52 @@ mod tests {
     }
 
     #[test]
-    fn heap_prefixes_colour_a_type_but_not_a_name_or_a_call() {
-        // A type: `span int view`, `heap Point* p`, `weak heap Node* n`.
-        assert_eq!(keywords("span int view = f();"), ["span"]);
-        assert_eq!(types("span int view = f();"), ["int"]);
-        assert_eq!(keywords("heap Point* p;"), ["heap"]);
-        assert_eq!(keywords("weak heap Node* n;"), ["weak", "heap"]);
-        // Not a type: a call, an assignment, a member, a parameter, a name.
-        assert!(keywords("span(1);").is_empty());
-        assert!(keywords("heap = 5;").is_empty());
-        assert!(keywords("x.heap = 5;").is_empty());
-        assert!(keywords("int span;").is_empty());
-        assert_eq!(types("int span;"), ["int"]);
+    fn ccx_extensions_are_not_keyword_coloured() {
+        // The point of the split: what CCX adds reads differently from C.
+        assert_eq!(only("#attr[noreturn]\nvoid stop(void) {}", Highlight::Attribute), ["#attr[noreturn]"]);
+        assert_eq!(only("#test void t(void) {}", Highlight::Attribute), ["#test"]);
+        assert_eq!(only("#mutate[module m, f] void t(void) {}", Highlight::Attribute), ["#mutate[module m, f]"]);
+        // An unterminated list ends at the name, not at the end of the file.
+        assert_eq!(only("#attr[void f(void) {}", Highlight::Attribute), ["#attr"]);
+        assert_eq!(only("weak heap Node* n;", Highlight::Attribute), ["weak", "heap"]);
+        assert_eq!(only("span int view = f();", Highlight::Attribute), ["span"]);
     }
 
     #[test]
-    fn directives_are_attributes() {
-        assert_eq!(attributes("#attr[noreturn]\nvoid stop(void) {}"), ["#attr[noreturn]"]);
-        assert_eq!(attributes("#test void t(void) {}"), ["#test"]);
-        assert_eq!(attributes("#mutate[module m, f] void t(void) {}"), ["#mutate[module m, f]"]);
-        // An unterminated list ends at the name, not at the end of the file.
-        assert_eq!(attributes("#attr[void f(void) {}"), ["#attr"]);
+    fn heap_prefixes_colour_a_type_but_not_a_name_or_a_call() {
+        // A prefix where an element type follows.
+        assert_eq!(only("heap Point* p;", Highlight::Attribute), ["heap"]);
+        assert_eq!(only("span int view = f();", Highlight::Builtin), ["int"]);
+        // Not a prefix: a call, an assignment, a member, a name.
+        assert_eq!(only("span(1);", Highlight::Attribute), [] as [&str; 0]);
+        assert_eq!(only("span(1);", Highlight::FunctionCall), ["span"]);
+        assert_eq!(only("heap = 5;", Highlight::Attribute), [] as [&str; 0]);
+        assert_eq!(only("int span;", Highlight::Attribute), [] as [&str; 0]);
+        // A field keeps the property colour, as `x.heap` is a member.
+        assert_eq!(only("x.heap = 5;", Highlight::Property), ["heap"]);
+    }
+
+    #[test]
+    fn functions_fields_and_calls_follow_the_c_modes_tags() {
+        // Declarators: after a type, a `*`, or `struct X`.
+        assert_eq!(only("void f(void) {}", Highlight::Function), ["f"]);
+        assert_eq!(only("char* make(int n) { return 0; }", Highlight::Function), ["make"]);
+        assert_eq!(only("struct Point make(void);", Highlight::Function), ["make"]);
+        // Calls: after `=`, `return`, `(`, or at the start of a statement.
+        assert_eq!(only("x = f(1);", Highlight::FunctionCall), ["f"]);
+        assert_eq!(only("return f(1);", Highlight::FunctionCall), ["f"]);
+        assert_eq!(only("g(h(1));", Highlight::FunctionCall), ["g", "h"]);
+        // A control keyword never reads as a call, and keywords do not double up.
+        assert_eq!(only("if (x) { for (;;) {} }", Highlight::FunctionCall), [] as [&str; 0]);
+        // Fields through `.` and `->`.
+        assert_eq!(only("p.x = q->y;", Highlight::Property), ["x", "y"]);
+        // A module path is not a field access.
+        assert_eq!(only("module app.main;", Highlight::Property), [] as [&str; 0]);
+        assert_eq!(only("export module app.main;", Highlight::Property), [] as [&str; 0]);
+        assert_eq!(only("import app.util as u;", Highlight::Property), [] as [&str; 0]);
+        // The next statement starts fresh.
+        assert_eq!(only("module a.b;\nx.y;", Highlight::Property), ["y"]);
+        assert_eq!(only("1.5;", Highlight::Property), [] as [&str; 0]);
     }
 
     #[test]
@@ -422,6 +540,21 @@ mod tests {
     #[test]
     fn an_unterminated_string_stops_at_the_newline() {
         assert_eq!(kinds("\"oops\nint x;"), [("\"oops", Highlight::String), ("int", Highlight::Builtin),]);
+    }
+
+    #[test]
+    fn tokens_never_overlap() {
+        // The SDK requires it (the IDE sorts them into decorations), and it is
+        // the reason escapes inside a string are not a second token.
+        let text = "#attr[noreturn]\nimport a.b as u;\nstruct P { int x; };\nweak heap P* m(int n) {\n  P* p = heap P[1];\n  p->x = n;\n  span int v = view;\n  span(1);\n  g(h(v));\n  char* s = \"a\\\\\\\"{\";\n  // } \\\"\n  return p;\n}\n";
+        let tokens = lex(text).tokens;
+        for pair in tokens.windows(2) {
+            assert!(pair[0].range.end <= pair[1].range.start, "{:?} overlaps {:?}", pair[0], pair[1]);
+        }
+        for token in &tokens {
+            assert!(token.range.start < token.range.end, "{token:?} is empty");
+            assert!(text.is_char_boundary(token.range.start) && text.is_char_boundary(token.range.end));
+        }
     }
 
     #[test]

@@ -20,16 +20,34 @@ methods. The syntax is described in the [language reference](https://ccx-lang.gi
   - `heap`, `weak` and `span` — coloured where an element type follows, left as
     ordinary identifiers elsewhere, so `span(1)` stays a function call.
 
-Colours follow the C mode. The IDE draws every keyword flavour — statement,
-storage class, `struct`/`enum`, module word — in one colour by design, so this
-lexer reports one keyword class as well. What it keeps apart:
+Colours follow the C mode, which highlights through lezer-cpp and the IDE's
+highlight style (`src/editor/core/cm/highlight.ts`). The IDE draws every
+keyword flavour — statement, storage class, `struct`/`enum`, module word — in
+one colour by design, so this lexer reports one keyword class too. What it
+sets apart, and the tag it is aiming at:
 
-- elementary types (`int`, `void`, `char`, `bool`, …) take the builtin colour,
-  the one the C grammar gives `PrimitiveType`;
-- `true`, `false` and `nullptr` keep the keyword colour the IDE gives literals;
-- `#attr[...]`, `#test` and `#mutate[...]` use the annotation colour. The C mode
-  colours `__attribute__` as a keyword; these are CCX's annotations, where an
-  annotation colour carries more.
+| | this lexer | the C mode's tag |
+| --- | --- | --- |
+| `int`, `void`, `char`, `bool`, … | builtin | `PrimitiveType` → `standard(typeName)` |
+| `true`, `false`, `nullptr` | keyword (as literals) | `t.null` / `t.bool` |
+| `void f(`, `struct P make(` | function | `FunctionDeclarator/Identifier` |
+| `f(`, `g(` | function-call | `CallExpression/Identifier` |
+| `p.x`, `q->y` | property | `FieldIdentifier` |
+| `#attr[...]`, `#test`, `#mutate[...]` | annotation | (`__attribute__` is a keyword there) |
+| `heap`, `weak`, `span` | annotation | — |
+
+A module path is not a field access: in `module app.main;` and
+`import app.util as u;` the dots stay plain, unlike in `p.x`.
+
+Two things the C mode does that a plugin cannot:
+
+- **Escapes inside strings** (`"\n"`) get their own colour there. `Token`s must
+  not overlap, so a nested token is impossible here; the whole literal is one
+  string token.
+- **A declarator is told from a call by the parse tree.** This lexer looks at
+  the words before the name instead (`int f(` declares, `x = f(` calls), so
+  `MyType make(` reads as a call. The two colours are close, so this is hard to
+  spot — but it is a heuristic, not a parse.
 
 The plugin asks for no `network:`, `process:` or other capability: the
 `semantic-tokens`-style providers are not used, and a `syntax-provider` only
@@ -69,6 +87,7 @@ The wasm component is built from `src/lib.rs`; `dist/` is not committed.
 
 ```sh
 cargo test                      # the lexer, against the SDK's mock host
+cargo run --example tokens      # every token of a sample, to check the classes
 cargo build --release --target wasm32-wasip2
 mkdir -p dist && cp target/wasm32-wasip2/release/openidea_plugin_ccx.wasm dist/plugin.wasm
 ```
@@ -102,6 +121,7 @@ packed `.oiplugin`.
 | `plugin.toml` | The manifest: id `ccx-lang.ccx`, category `languages`, `wasm`, `activation` |
 | `languages/ccx.toml` | The language definition, same format as the IDE's own `languages/<id>.toml` |
 | `src/lib.rs` | The lexer: `SyntaxProvider::highlights` and `::folding` |
+| `examples/tokens.rs` | `cargo run --example tokens`: the tokens of a sample CCX file |
 | `Cargo.toml` | The component's crate; the SDK is a git dependency pinned to the matching tag |
 
 ## Licence
