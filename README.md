@@ -114,6 +114,26 @@ Then Settings › Plugins › _Install Plugin from Disk…_ and pick this folder
 (with `dist/plugin.wasm` built), or _Install Plugin from Package File…_ for a
 packed `.oiplugin`.
 
+## Release
+
+`.github/workflows/release.yml` is the only workflow: a `v*` tag builds the
+wasm, packs `ccx-lang.ccx-<version>.oiplugin` and attaches it to the release.
+It runs nothing else — no lint, no e2e.
+
+- The tag must equal the `version` in `plugin.toml`, or the job stops.
+- `openidea-plugin` comes from the `SDK_TAG` release (`v0.1.59`), so the tool
+  builds against the same plugin API as `Cargo.toml`; the step falls back to
+  `cargo install --git --tag` if that release carries no tool.
+- Signing is optional here and required in practice: without the
+  `OPENIDEA_PLUGIN_KEY` secret the package is unsigned and the marketplace
+  refuses it (disk installs only warn). The secret holds what
+  `openidea-plugin keygen` writes: the base64 32-byte seed, one line. Its
+  publisher must be `ccx-lang`, the prefix of the plugin id.
+
+The official repositories have no author-side template to copy; the steps here
+follow `.github/workflows/registry.yml` in `l0ng-ai/openidea-plugins` and
+`plugins-index.yml` in `l0ng-ai/openidea`.
+
 ## Layout
 
 | Path | What |
@@ -122,6 +142,7 @@ packed `.oiplugin`.
 | `languages/ccx.toml` | The language definition, same format as the IDE's own `languages/<id>.toml` |
 | `src/lib.rs` | The lexer: `SyntaxProvider::highlights` and `::folding` |
 | `examples/tokens.rs` | `cargo run --example tokens`: the tokens of a sample CCX file |
+| `.github/workflows/release.yml` | The release job: tag → wasm → signed `.oiplugin` on the release |
 | `Cargo.toml` | The component's crate; the SDK is a git dependency pinned to the matching tag |
 
 ## Licence

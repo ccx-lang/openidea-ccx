@@ -1,0 +1,92 @@
+name: Release
+
+# Publishes the plugin package: a tag builds the wasm, packs it and attaches
+# <id>-<version>.oiplugin to the GitHub release. Nothing else runs — no lint,
+# no e2e; those belong to whoever adds a CI workflow.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  # The SDK tag this plugin is built against (Cargo.toml, plugin.toml):
+  # the tool from the same release produces the matching plugin API.
+  OPENIDEA: l0ng-ai/openidea
+  SDK_TAG: v0.1.59
+  PUBLISHER: ccx-lang
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust with the wasm target
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-wasip2
+          rustup default stable
+
+      - name: openidea-plugin
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          if gh release download "$SDK_TAG" --repo "$OPENIDEA" -p openidea-plugin-linux-x86_64.gz -D "$RUNNER_TEMP"; then
+            gunzip -c "$RUNNER_TEMP/openidea-plugin-linux-x86_64.gz" > "$HOME/.local/bin/openidea-plugin"
+            chmod +x "$HOME/.local/bin/openidea-plugin"
+          else
+            # The release has no tool for that tag: build the same one from source.
+            cargo install --locked --git "https://github.com/$OPENIDEA" --tag "$SDK_TAG" ide-host --bin openidea-plugin
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          openidea-plugin --version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Test the lexer
+        run: cargo test --lib
+
+      - name: Version matches the tag
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' plugin.toml | head -1)"
+          tag="${{ github.ref_name }}"
+          if [ "$tag" != "v$version" ]; then
+            echo "::error::tag $tag does not match plugin.toml version $version"
+            exit 1
+          fi
+
+      # Same build and checks the IDE applies on install.
+      - name: Build and pack
+        run: |
+          set -euo pipefail
+          # Compiles to the manifest's `wasm` path and checks the result.
+          openidea-plugin build
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' plugin.toml | head -1)"
+          package="$RUNNER_TEMP/ccx-lang.ccx-$version.oiplugin"
+          if [ -n "${OPENIDEA_PLUGIN_KEY:-}" ]; then
+            printf '%s' "$OPENIDEA_PLUGIN_KEY" > "$RUNNER_TEMP/publisher.key"
+            openidea-plugin pack --key "$RUNNER_TEMP/publisher.key" --publisher "$PUBLISHER" --out "$package"
+            echo "::notice::signed by $PUBLISHER"
+          else
+            openidea-plugin pack --out "$package"
+            echo "::warning::no OPENIDEA_PLUGIN_KEY secret: the package is unsigned, and the marketplace refuses those"
+          fi
+          ls -l "$package"
+        env:
+          OPENIDEA_PLUGIN_KEY: ${{ secrets.OPENIDEA_PLUGIN_KEY }}
+
+      - name: Attach to the release
+        run: |
+          set -euo pipefail
+          tag="${{ github.ref_name }}"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" --title "CCX $tag" --generate-notes
+          gh release upload "$tag" "$RUNNER_TEMP"/*.oiplugin --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
