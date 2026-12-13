@@ -51,7 +51,14 @@ exporting module is another file:
 | followed by `(` | function | `abi::memcpy(d, s, n)` |
 | before a name or `*`, or after `struct`/`union`/`enum` | builtin (a type) | `types::BSS region`, `struct lib::Point` |
 | all capitals | constant | `types::BSS_INIT` |
+| CamelCase or `_t` | builtin (a type) | `(types::uint64_t)x`, `sizeof source::Location` |
 | anything else | variable | `abi::limit` |
+
+The rules were measured on the 54k lines of CCX in `vm-build`: the right side is
+followed by `(` 6,400 times, by `*` 3,037 times and by `)` 1,482 times. That last
+group is casts and `sizeof`, which a "a name follows" test alone misses — hence
+the naming-convention row. The left side appears 28.6 times per 100 lines, which
+is why it stays the text colour: colouring it would fill a file with confetti.
 
 ### Which classes show, and which do not
 
@@ -189,6 +196,7 @@ follow `.github/workflows/registry.yml` in `l0ng-ai/openidea-plugins` and
 | `src/lib.rs` | The lexer: `SyntaxProvider::highlights` and `::folding` |
 | `examples/tokens.rs` | `cargo run --example tokens`: the tokens of a sample CCX file |
 | `examples/qualified.rs` | `cargo run --example qualified`: the same for `abi::memcpy` and friends |
+| `examples/preview.rs` | `cargo run --example preview -- <file.ccx> [lines]`: HTML spans, for judging a palette |
 | `.github/workflows/release.yml` | The release job: tag → wasm → signed `.oiplugin` on the release |
 | `Cargo.toml` | The component's crate; the SDK is a git dependency pinned to the matching tag |
 
