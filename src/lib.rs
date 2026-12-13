@@ -417,7 +417,13 @@ fn declares_function(bytes: &[u8], text: &str, start: usize) -> bool {
             begin -= 1;
         }
         let word = &text[begin..=i];
-        if is_primitive_type(word) || is_type_prefix(word) || matches!(word, "struct" | "union" | "enum") {
+        if is_primitive_type(word)
+            || is_type_prefix(word)
+            || matches!(word, "struct" | "union" | "enum")
+            // A typedef'd return type names no builtin: `export U64 now(void)`
+            // is a declaration, and its name would otherwise read as a call.
+            || looks_like_type(word)
+        {
             return true;
         }
         seen += 1;
@@ -640,6 +646,17 @@ mod tests {
         // The next statement starts fresh.
         assert_eq!(only("module a.b;\nx.y;", Highlight::Property), ["y"]);
         assert_eq!(only("1.5;", Highlight::Property), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_typedefd_return_type_declares_the_function() {
+        // `U64` and `Count` are typedefs, so the name after them is a
+        // declaration, not a call. The bug this guards: the name read as a call
+        // and lost the function colour entirely.
+        assert_eq!(only("export U64 now(void) { return 0; }", Highlight::Function), ["now"]);
+        assert_eq!(only("Count get(void) const { return 1; }", Highlight::Function), ["get"]);
+        // A call site is unaffected.
+        assert_eq!(only("x = f(1);", Highlight::FunctionCall), ["f"]);
     }
 
     #[test]
