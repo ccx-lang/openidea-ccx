@@ -252,6 +252,9 @@ follow `.github/workflows/registry.yml` in `l0ng-ai/openidea-plugins` and
 | `plugin.toml` | The manifest: id `ccx-lang.ccx`, category `languages`, `wasm`, `activation` |
 | `languages/ccx.toml` | The language definition, same format as the IDE's own `languages/<id>.toml` |
 | `src/lib.rs` | The lexer: `SyntaxProvider::highlights` and `::folding` |
+| `src/syntax.rs` | The declaration-level parser: tokens, declarations, structures, `impl` blocks |
+| `src/navigation.rs` | The definition provider: which name a caret reaches |
+| `src/lib_test.rs`, `src/syntax_test.rs`, `src/navigation_test.rs` | The unit tests of each file above |
 | `examples/tokens.rs` | `cargo run --example tokens`: the tokens of a sample CCX file |
 | `examples/qualified.rs` | `cargo run --example qualified`: the same for `abi::memcpy` and friends |
 | `examples/preview.rs` | `cargo run --example preview -- <file.ccx> [lines]`: HTML spans, for judging a palette |
