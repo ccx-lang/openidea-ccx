@@ -177,6 +177,22 @@ fn qualified_names_colour_both_sides() {
 }
 
 #[test]
+fn the_provider_answers_highlights_and_folding_through_its_entry_points() {
+    let text = "module m;\nint f(void)\n{\n    return 1;\n}\n";
+    // `SyntaxProvider::highlights` is what the IDE calls: the lexer's tokens,
+    // not an empty list.
+    let provided = Ccx.highlights("ccx", text);
+    assert!(!provided.is_empty());
+    assert_eq!(provided, lex(text).tokens);
+    // `tokens()` is the same list the `tokens` example prints.
+    assert_eq!(tokens(text), provided);
+    // `folding` goes through the lexer too: a brace inside a string is a literal,
+    // so it opens no fold.
+    let quoted = "void f(void) {\n  char* s = \"{\";\n}\n";
+    assert_eq!(Ccx.folding("ccx", quoted).len(), 1);
+}
+
+#[test]
 fn braces_in_strings_and_comments_do_not_fold() {
     let text = "void f(void) {\n  char* s = \"{\";\n  // }\n  g();\n}\n";
     let folds = Ccx.folding("ccx", text);

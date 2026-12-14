@@ -612,3 +612,57 @@ fn a_structure_without_an_matching_impl_answers_nothing() {
     let offset = text.find("Other::new").unwrap() + "Other::".len() + 1;
     assert_eq!(Ccx.definition(&doc, cursor(text, offset)), []);
 }
+
+#[test]
+fn a_method_of_a_qualified_type_resolves_through_the_import() {
+    // A field through `types::Operation` is covered; the method half of the same
+    // lookup (the target module's `impl` blocks) is what this pins.
+    let types = "\
+module ccx.types;
+export typedef struct {
+unsigned kind;
+} Operation;
+impl Operation {
+unsigned is_call(void) { return 1; }
+}
+";
+    let main = "\
+module ccx.main;
+import ccx.types as types;
+static unsigned edge(const types::Operation *op)
+{
+return op->is_call();
+}
+";
+    let (_mock, doc) = project(&[("src/types.ccx", types), ("src/main.ccx", main)], "src/main.ccx", main);
+    let method_at = types.find("unsigned is_call(").unwrap() + "unsigned ".len();
+    let offset = main.rfind("op->is_call").unwrap() + "op->".len();
+    let found = Ccx.definition(&doc, cursor(main, offset));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].path.ends_with("/src/types.ccx"), "{}", found[0].path);
+    assert_eq!(openidea_plugin::text::offset(types, found[0].range.start), Some(method_at));
+}
+
+#[test]
+fn a_fixture_claiming_the_same_module_does_not_answer() {
+    // `tests/native/private/ir.ccx` also says `module ccx.ir`; a jump into a
+    // fixture would be a wrong answer, so the implemented tree wins through the
+    // real lookup path, not only in `is_implementation` itself.
+    let real = "module ccx.ir;\nexport int emit(int n) { return n; }\n";
+    let fixture = "module ccx.ir;\nexport int emit(int n) { return n; }\n";
+    let user = "module ccx.main;\nimport ccx.ir as ir;\nint n = ir::emit(1);\n";
+    let (_mock, doc) = project(
+        &[("src/ir.ccx", real), ("tests/native/private/ir.ccx", fixture), ("src/main.ccx", user)],
+        "src/main.ccx",
+        user,
+    );
+    let offset = user.find("emit(").unwrap() + 1;
+    let found = Ccx.definition(&doc, cursor(user, offset));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].path.ends_with("/src/ir.ccx"), "{}", found[0].path);
+}
+
+#[test]
+fn a_module_line_without_its_semicolon_is_not_that_module() {
+    assert!(!declares_module("module ccx.types\nexport struct Foo {\n    int n;\n};\n", "ccx.types"));
+}
