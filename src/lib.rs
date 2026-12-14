@@ -70,7 +70,10 @@ impl SyntaxProvider for Ccx {
     }
 }
 
-register_plugin!(Ccx, syntax);
+register_plugin!(Ccx, syntax, providers);
+
+mod navigation;
+mod syntax;
 
 /// The tokens of `text`, for `cargo run --example tokens`: the same list
 /// `highlights` returns, without the plugin runtime.

@@ -1,16 +1,25 @@
 id = "ccx-lang.ccx"
 name = "CCX"
-version = "0.1.0"
-description = "CCX language support: file detection, comments, indentation, highlighting and folding."
+version = "0.1.1"
+description = "CCX language support: file detection, comments, indentation, highlighting, folding and go to declaration."
 authors = []
 engines.openidea = "^1.22"
 
 categories = ["languages"]
 
-# The `syntax-provider` export in src/lib.rs. Loaded when the first .ccx file
-# opens, not at startup.
+# The `syntax-provider` and `providers` exports in src/lib.rs. Loaded when the
+# first .ccx file opens, not at startup.
 wasm = "dist/plugin.wasm"
 activation = ["on-language:ccx"]
 
 [[contributes.languages]]
 path = "languages/ccx.toml"
+
+# Go to Declaration on a qualified name (`types::Foo`): src/navigation.rs
+# answers from the module's own file, which needs `project.read`.
+[[contributes.providers]]
+kinds = ["definition"]
+languages = ["ccx"]
+
+[capabilities]
+required = ["project.read"]

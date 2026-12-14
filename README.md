@@ -89,9 +89,12 @@ Two things the C mode does that a plugin cannot:
   `MyType make(` reads as a call. The two colours are close, so this is hard to
   spot — but it is a heuristic, not a parse.
 
-The plugin asks for no `network:`, `process:` or other capability: the
-`semantic-tokens`-style providers are not used, and a `syntax-provider` only
-receives the document text.
+The plugin asks for `project.read` and nothing else - no `network:`, no
+`process:`. Highlighting needs only the document text, but go-to-definition has
+to open the file that declares the module, and that is what `project.read` is
+for. `plugin.toml` marks it `required`: refusing it would leave navigation
+unable to answer, and the host reports a missing required capability up front
+rather than letting the feature fail quietly.
 
 ## Why the language definition sets neither `ui-mode` nor `tree-sitter`
 
@@ -108,11 +111,61 @@ dead weight:
 Since a plugin cannot ship a tree-sitter grammar, the lexer here has to cover
 C's tokens itself. That is the cost of highlighting CCX's own vocabulary.
 
+## Go to Declaration
+
+`types::Foo` opens the file whose `module` line exports `Foo`, a bare name opens
+its declaration in the file it is written in, and `Counter::new` opens the method
+`new` that an `impl Counter` block (or a `Tag::name` definition) adds. All three
+come from a `providers` `definition` callback (`src/navigation.rs`), which the
+editor asks through `lsp_goto(kind=definition)` - the same path a language server
+answers on.
+
+Names are resolved on a token stream from `src/syntax.rs`, which follows the
+compiler's own lexer (`src/parse.ccx`, in the mode `c_parser_init` selects) and the
+declaration grammar `LANGUAGE.md` describes. Nothing is matched against raw text,
+so a `::` inside a string or a name inside a comment is not a reference.
+
+Resolution stays syntactic, which CCX makes enough: a file names its own module and
+imports every module it reaches, so `import ccx.types as types;` plus
+`types::Foo` names the exporting module without reading anything else. A method is
+looked up in the caret's own file, which the language guarantees is where it is
+defined - `impl` may only extend a structure the module owns.
+
+The file is found by its own `module` line, and the glob only narrows the
+candidates - a prefix glob, because a module's name and its file's name are not
+the same thing: `module runtime.args` lives in `runtime/args_api.ccx`, while
+`runtime/args.ccx` declares `runtime.args_impl`. A module split over platforms
+answers with every file that declares it (`heap_clear.ccx` and
+`heap_clear_darwin.ccx`), unless a fixture claims the same module, in which case
+the implemented tree wins.
+
+Two cases answer nothing rather than guessing:
+
+- an alias two `#config` imports bind to different modules (which one is live
+  depends on the target triple, which a plugin cannot see);
+- a caret already on the declaration.
+
+A member - `.x` or `->x` - is answered from the receiver's type: a field, or a
+method, since the two share one namespace. The receiver's type is known when it is
+`self` inside an `impl` block, or a variable whose declaration names a structure
+(`struct Node *head` / `Node *head`), and that structure may be declared as
+`struct Name { … }` or - the way vm-build writes most of them - as a typedef of an
+anonymous aggregate, `typedef struct { … } Name;`. A qualified type
+(`types::Operation`, `heap::Handle`) reaches the module through its `import` and
+its fields are looked up there. Anything else - a call's result, an array element,
+a chain through a field - answers nothing rather than guessing.
+
+Measured over vm-build: 13,860 of its 28,366 member accesses resolve, with no
+answer pointing at a different name; the rest are the shapes above.
+
 ## What it does not do yet
 
-- **Structure view and navigation**: no outline (the panel stays empty), no
-  go-to-definition. `syntax-provider` can return an outline; recognizing
-  declarations is the next step.
+- **Structure view**: no outline yet (the panel stays empty).
+  `syntax-provider` can return one; recognizing declarations is the next step.
+- **Some definitions**: see [Go to Declaration](#go-to-declaration) for what
+  resolves and what deliberately does not - a member reached through a call, an
+  index or a chain, and an alias bound to two modules per target triple all answer
+  nothing.
 - **Completion, hover, diagnostics**: these need a language server for `ccx`.
   The compiler already parses a module, so a server is a wrapper, not a
   rewrite.
