@@ -147,15 +147,20 @@ Two cases answer nothing rather than guessing:
 
 A member - `.x` or `->x` - is answered from the receiver's type: a field, or a
 method, since the two share one namespace. The receiver's type is known when it is
-`self` inside an `impl` block, or a variable whose declaration names a structure
-(`struct Node *head` / `Node *head`), and that structure may be declared as
-`struct Name { … }` or - the way vm-build writes most of them - as a typedef of an
-anonymous aggregate, `typedef struct { … } Name;`. A qualified type
-(`types::Operation`, `heap::Handle`) reaches the module through its `import` and
-its fields are looked up there. Anything else - a call's result, an array element,
-a chain through a field - answers nothing rather than guessing.
+`self` inside an `impl` block or an out-of-line method body whose parameter list
+declares the receiver, or a variable whose declaration names a structure
+(`struct Node *head` / `Node *head`); that structure may be declared as
+`struct Name { … }`, as a typedef of an anonymous aggregate,
+`typedef struct { … } Name;` (the way vm-build writes most of them), and a field
+declared with commas (`int x, y;`) is recorded under every name it gives. A name
+declared more than once resolves to the nearest declaration at or before the caret
+that is still in scope, so a later function's `B *p` does not take over an earlier
+`A *p`. A qualified type (`types::Operation`, `heap::Handle`) reaches the module
+through its `import` and its fields are looked up there. Anything else - a call's
+result, an array element, a chain through a field - answers nothing rather than
+guessing.
 
-Measured over vm-build: 13,860 of its 28,366 member accesses resolve, with no
+Measured over vm-build: 19,577 of its 28,547 member accesses resolve, with no
 answer pointing at a different name; the rest are the shapes above.
 
 ## What it does not do yet

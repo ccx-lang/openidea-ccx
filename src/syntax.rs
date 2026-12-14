@@ -95,6 +95,19 @@ pub(crate) struct Impl {
     pub end: usize,
 }
 
+/// One variable or parameter and the structure it holds.
+#[derive(Clone, Debug)]
+pub(crate) struct Variable {
+    pub name: String,
+    pub ty: String,
+    /// Byte offset of the name being declared.
+    pub at: usize,
+    /// The span of the block the declaration sits in — its innermost `{ … }`, or
+    /// the whole file for a file-scope object. A name declared inside one block
+    /// does not shadow one declared in a sibling block.
+    pub scope: (usize, usize),
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct File {
     pub tokens: Vec<Token>,
@@ -104,7 +117,7 @@ pub(crate) struct File {
     /// `Type *name` / `Type name` — a variable and the structure it holds. Only
     /// structures this file defines survive `parse`; anything else could not be
     /// reached without reading another file.
-    pub variables: Vec<(String, String)>,
+    pub variables: Vec<Variable>,
 }
 
 impl File {
@@ -113,9 +126,23 @@ impl File {
         self.structs.iter().find(|structure| structure.name == name)
     }
 
-    /// The structure a variable holds: `struct P *p` -> `P`.
-    pub(crate) fn type_of(&self, name: &str) -> Option<&str> {
-        self.variables.iter().rev().find(|(variable, _)| variable == name).map(|(_, ty)| ty.as_str())
+    /// The structure the variable `name` holds at `offset`: the nearest
+    /// declaration at or before the cursor whose block still covers it.
+    ///
+    /// Nearest declaration rather than the last in the table: a name can be
+    /// declared again in a later function (`A *p` then `B *p`) or in a nested
+    /// block, and the caret belongs to the one in scope there.
+    pub(crate) fn type_of(&self, name: &str, offset: usize) -> Option<&str> {
+        self.variables
+            .iter()
+            .filter(|variable| {
+                variable.name == name
+                    && variable.at <= offset
+                    && variable.scope.0 <= offset
+                    && offset < variable.scope.1
+            })
+            .max_by_key(|variable| variable.at)
+            .map(|variable| variable.ty.as_str())
     }
 
     /// The structure whose `impl` block covers `offset`, for `self` inside a
@@ -248,7 +275,8 @@ pub(crate) fn token_at(tokens: &[Token], offset: usize) -> Option<usize> {
 /// The file's declarations and `impl` blocks.
 pub(crate) fn parse(text: &str) -> File {
     let tokens = lex(text);
-    let mut parser = Parser { text, tokens, i: 0 };
+    let closes = brace_closes(&tokens, text);
+    let mut parser = Parser { text, tokens, i: 0, closes };
     let mut file = File::default();
     parser.file(&mut file);
     file.tokens = parser.tokens;
@@ -256,7 +284,7 @@ pub(crate) fn parse(text: &str) -> File {
     // A typedef or a builtin has no members to reach. A structure this file
     // defines and a qualified `alias::Name` are both worth keeping.
     let known: Vec<String> = file.structs.iter().map(|structure| structure.name.clone()).collect();
-    file.variables.retain(|(_, ty)| ty.contains("::") || known.iter().any(|name| name == ty));
+    file.variables.retain(|variable| variable.ty.contains("::") || known.contains(&variable.ty));
     file
 }
 
@@ -269,9 +297,9 @@ pub(crate) fn parse(text: &str) -> File {
 /// an operand of `*` usually is.
 fn locals(file: &mut File, text: &str) {
     let known: Vec<String> = file.structs.iter().map(|structure| structure.name.clone()).collect();
-    if known.is_empty() {
-        return;
-    }
+    // No early return when `known` is empty: a qualified type (`heap::Table table`)
+    // is kept by `parse` regardless, and the bare name is filtered against `known`
+    // below, so a file without its own structures still records those variables.
     // A structure's field declaration spells out exactly like a local
     // (`struct Node *next;`), so those positions must be skipped: recording one as
     // a variable would answer `x->next->y` through a field that is not a variable.
@@ -284,7 +312,33 @@ fn locals(file: &mut File, text: &str) {
         }
     };
     let is_ident = |at: usize| file.tokens.get(at).is_some_and(|token| token.kind == Kind::Ident);
+    // Where each `{` closes, so a declaration carries the span of the block it
+    // sits in and `type_of` can tell a shadow from a sibling's name.
+    let closes = brace_closes(&file.tokens, text);
+    let mut open: Vec<usize> = Vec::new();
+    // Declarations inside `( … )` are parameters: `params` records them with the
+    // enclosing body's span, and a prototype's names must not outlive it.
+    let mut paren = 0usize;
     for at in 0..file.tokens.len() {
+        if word(at) == "(" {
+            paren += 1;
+            continue;
+        }
+        if word(at) == ")" {
+            paren = paren.saturating_sub(1);
+            continue;
+        }
+        if word(at) == "{" {
+            open.push(at);
+            continue;
+        }
+        if word(at) == "}" {
+            open.pop();
+            continue;
+        }
+        if paren > 0 {
+            continue;
+        }
         // `struct Name`, `struct alias::Name`, or a bare `Name` / `alias::Name`,
         // then an optional `*`, then the name.
         let (tag_at, mut name_at) = if word(at) == "struct" && is_ident(at + 1) {
@@ -319,17 +373,47 @@ fn locals(file: &mut File, text: &str) {
         if field_names.contains(&file.tokens[name_at].start) {
             continue;
         }
+        let scope = match open.last() {
+            Some(&brace) => {
+                let close = closes.get(brace).copied().unwrap_or(usize::MAX);
+                let end = file.tokens.get(close).map_or(text.len(), |token| token.end);
+                (file.tokens[brace].start, end)
+            }
+            None => (0, text.len()),
+        };
         let name = word(name_at).to_owned();
-        if !file.variables.iter().any(|(existing, _)| *existing == name) {
-            file.variables.push((name, tag));
+        let at = file.tokens[name_at].start;
+        // A second declaration of the same name is a shadow, not a duplicate: the
+        // cursor picks between them.
+        file.variables.push(Variable { name, ty: tag, at, scope });
+    }
+}
+
+/// The index of the token closing each `{`, by the `{`'s own token index;
+/// `usize::MAX` when a brace is never closed.
+fn brace_closes(tokens: &[Token], text: &str) -> Vec<usize> {
+    let mut closes = vec![usize::MAX; tokens.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        match &text[token.start..token.end] {
+            "{" => stack.push(at),
+            "}" => {
+                if let Some(open) = stack.pop() {
+                    closes[open] = at;
+                }
+            }
+            _ => {}
         }
     }
+    closes
 }
 
 struct Parser<'a> {
     text: &'a str,
     tokens: Vec<Token>,
     i: usize,
+    /// The token index closing each `{`, by the brace's own index.
+    closes: Vec<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -388,14 +472,14 @@ impl<'a> Parser<'a> {
         }
         match self.at(0) {
             "impl" => {
-                if let Some(block) = self.impl_block() {
+                if let Some(block) = self.impl_block(file) {
                     file.impls.push(block);
                 }
             }
             "struct" | "union" => self.record(file, false),
             "enum" => self.record(file, true),
             "typedef" => self.typedef_name(file),
-            "module" | "import" | "target" => self.skip_statement(),
+            "module" | "import" | "target" | "static_assert" => self.skip_statement(),
             _ => self.declarator(file),
         }
     }
@@ -454,7 +538,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `impl Ident { method … }`.
-    fn impl_block(&mut self) -> Option<Impl> {
+    fn impl_block(&mut self, file: &mut File) -> Option<Impl> {
         self.bump();
         if !self.is_ident(0) {
             self.skip_statement();
@@ -477,7 +561,7 @@ impl<'a> Parser<'a> {
                 self.skip_attribute();
                 continue;
             }
-            match self.method() {
+            match self.method(file) {
                 Some(method) => methods.push(method),
                 // Nothing recognizable: step over the token so the loop ends.
                 None => self.bump(),
@@ -489,7 +573,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `function-signature [ const ] compound-statement` inside an `impl`.
-    fn method(&mut self) -> Option<Method> {
+    fn method(&mut self, file: &mut File) -> Option<Method> {
         while self.i < self.tokens.len() {
             match self.at(0) {
                 "(" => break,
@@ -514,7 +598,9 @@ impl<'a> Parser<'a> {
                 .filter(|at| self.tokens[*at].kind == Kind::Ident && !is_type_word(self.word(*at)))
                 .map(|at| (self.word(at).to_owned(), self.tokens[at].start, self.tokens[at].end))
         };
-        self.skip_group("(", ")");
+        // The parameter list is recorded through `params`, which gives each name
+        // the span of the body that follows it.
+        self.params(file);
         // A trailing `const` marks a read-only receiver, then the body.
         self.eat("const");
         if self.at(0) == "{" {
@@ -533,13 +619,19 @@ impl<'a> Parser<'a> {
     fn field(&self, from: usize, to: usize) -> Option<Field> {
         let mut name = None;
         let mut bracket = 0usize;
+        let mut brace = 0usize;
         for at in from..to {
             match self.word(at) {
                 "(" => return None,
                 "[" => bracket += 1,
                 "]" => bracket = bracket.saturating_sub(1),
+                "{" => brace += 1,
+                "}" => brace = brace.saturating_sub(1),
                 word => {
-                    if bracket == 0 && self.tokens[at].kind == Kind::Ident && !is_type_word(word) {
+                    // Only the declarator's own level names the field: an identifier
+                    // inside a nested aggregate body is that body's field, not this
+                    // declaration's name.
+                    if bracket == 0 && brace == 0 && self.tokens[at].kind == Kind::Ident && !is_type_word(word) {
                         let token = self.tokens[at];
                         name = Some((word.to_owned(), token.start, token.end));
                     }
@@ -548,6 +640,36 @@ impl<'a> Parser<'a> {
         }
         let (name, start, end) = name?;
         Some(Field { name, start, end })
+    }
+
+    /// Every field a declaration `from..to` introduces: `int x, y;` is two.
+    ///
+    /// Only a comma at the declaration's own level separates names — one inside
+    /// `[ … ]` (an array extent) or `( … )` (a parameter list) belongs to that
+    /// part.
+    fn fields(&self, from: usize, to: usize) -> Vec<Field> {
+        let mut out = Vec::new();
+        let mut depth = 0usize;
+        let mut segment = from;
+        for at in from..to {
+            match self.word(at) {
+                // A nested aggregate's commas belong to the inner declaration:
+                // `struct { int a, b; } pair;` is one field, `pair`.
+                "[" | "(" | "{" => depth += 1,
+                "]" | ")" | "}" => depth = depth.saturating_sub(1),
+                "," if depth == 0 => {
+                    if let Some(field) = self.field(segment, at) {
+                        out.push(field);
+                    }
+                    segment = at + 1;
+                }
+                _ => {}
+            }
+        }
+        if let Some(field) = self.field(segment, to) {
+            out.push(field);
+        }
+        out
     }
 
     /// The type of the declarator `from..to`: `types::Operation` for a qualified
@@ -590,6 +712,7 @@ impl<'a> Parser<'a> {
         self.bump();
         let mut depth = 1usize;
         let mut segment = self.i;
+        let mut segments: Vec<(usize, usize)> = Vec::new();
         while self.i < self.tokens.len() && depth > 0 {
             match self.at(0) {
                 "(" => depth += 1,
@@ -600,7 +723,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 "," if depth == 1 => {
-                    self.variable(file, segment, self.i);
+                    segments.push((segment, self.i));
                     segment = self.i + 1;
                 }
                 _ => {}
@@ -608,13 +731,29 @@ impl<'a> Parser<'a> {
             self.bump();
         }
         if depth == 0 {
-            self.variable(file, segment, self.i);
+            segments.push((segment, self.i));
         }
         self.eat(")");
+        // A parameter lives as long as the function's body, which starts after the
+        // list (past an optional trailing `const`). A prototype has no body, and
+        // its names must not outlive it into the rest of the file.
+        let mut body = self.i;
+        if self.word(body) == "const" {
+            body += 1;
+        }
+        if self.word(body) != "{" {
+            return;
+        }
+        let close = self.closes.get(body).copied().unwrap_or(usize::MAX);
+        let end = self.tokens.get(close).map_or(self.text.len(), |token| token.end);
+        let scope = (self.tokens[body].start, end);
+        for (from, to) in segments {
+            self.variable(file, from, to, scope);
+        }
     }
 
     /// Record `name -> type` for one declarator, when it holds a structure.
-    fn variable(&self, file: &mut File, from: usize, to: usize) {
+    fn variable(&self, file: &mut File, from: usize, to: usize, scope: (usize, usize)) {
         let mut name = None;
         let mut bracket = 0usize;
         for at in from..to {
@@ -632,12 +771,13 @@ impl<'a> Parser<'a> {
             return;
         };
         if let Some(ty) = self.type_name(from, at) {
-            file.variables.push((name, ty));
+            file.variables.push(Variable { name, ty, at: self.tokens[at].start, scope });
         }
     }
 
     /// A `struct`/`union`/`enum`: its tag, its body, and an enum's constants.
     fn record(&mut self, file: &mut File, constants: bool) {
+        let start = self.i;
         self.bump();
         let tag = if self.is_ident(0) {
             let token = self.tokens[self.i];
@@ -647,14 +787,21 @@ impl<'a> Parser<'a> {
             None
         };
         if self.at(0) != "{" {
-            // `struct Foo;` and `struct Foo *p;` — a mention, or a forward
-            // declaration that names the tag without defining it.
-            if self.at(0) == ";"
-                && let Some((name, start, end)) = tag
-            {
-                file.declare(&name, start, end, false);
+            // `struct Foo;` — a forward declaration that names the tag without
+            // defining it.
+            if self.at(0) == ";" {
+                if let Some((name, start, end)) = tag {
+                    file.declare(&name, start, end, false);
+                }
+                self.bump();
+                return;
             }
-            self.skip_statement();
+            // Anything else is not a structure definition: a variable or a function
+            // returning the tag (`struct Box create_box(…)`, `struct Box *next(…)`).
+            // `declarator` skips a function body whole; `skip_statement` would run
+            // past it (a definition has no trailing `;`) and swallow what follows.
+            self.i = start;
+            self.declarator(file);
             return;
         }
         let tag_name = tag.as_ref().map(|(name, ..)| name.clone());
@@ -679,10 +826,9 @@ impl<'a> Parser<'a> {
                     break;
                 }
             } else if !constants && depth == 1 && word == ";" {
-                // A field declaration runs from the previous `;` to this one.
-                if let Some(field) = self.field(segment, self.i) {
-                    fields.push(field);
-                }
+                // A field declaration runs from the previous `;` to this one, and
+                // may name several fields: `int x, y;`.
+                fields.extend(self.fields(segment, self.i));
                 segment = self.i + 1;
             } else if constants && depth == 1 && word == "," {
                 item_start = true;
@@ -779,9 +925,7 @@ impl<'a> Parser<'a> {
                 "{" => depth += 1,
                 "}" => depth = depth.saturating_sub(1),
                 ";" if depth == 0 => {
-                    if let Some(field) = self.field(segment, at) {
-                        fields.push(field);
-                    }
+                    fields.extend(self.fields(segment, at));
                     segment = at + 1;
                 }
                 _ => {}
@@ -1217,15 +1361,17 @@ impl Counter {
                     );
                 }
             }
-            for (variable, ty) in &file.variables {
+            for variable in &file.variables {
                 // A qualified type names its module, which the import resolves.
-                if ty.contains("::") {
+                if variable.ty.contains("::") {
                     continue;
                 }
                 assert!(
-                    file.structs.iter().any(|structure| &structure.name == ty),
-                    "{}: variable {variable} has unknown structure {ty}",
-                    path.display()
+                    file.structs.iter().any(|structure| structure.name == variable.ty),
+                    "{}: variable {} has unknown structure {}",
+                    path.display(),
+                    variable.name,
+                    variable.ty
                 );
             }
         }

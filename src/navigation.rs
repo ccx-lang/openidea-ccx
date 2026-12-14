@@ -124,9 +124,15 @@ fn member(file: &syntax::File, document: &str, text: &str, tokens: &[Token], ind
     }
     let holder = &text[tokens[receiver].start..tokens[receiver].end];
     // `self` inside a method body is the enclosing block's structure.
+    // `self` inside an `impl` block takes the block's structure; in an out-of-line
+    // `Counter::add(Counter *self, …)` body there is no block, but the parameter
+    // list recorded the receiver's type as a variable.
     let ty = match holder {
-        "self" => file.impl_at(access.start).map(|block| block.ty.clone()),
-        variable => file.type_of(variable).map(str::to_owned),
+        "self" => file
+            .impl_at(access.start)
+            .map(|block| block.ty.clone())
+            .or_else(|| file.type_of("self", access.start).map(str::to_owned)),
+        variable => file.type_of(variable, access.start).map(str::to_owned),
     };
     let Some(ty) = ty else {
         return Vec::new();
@@ -761,6 +767,170 @@ int use(Node *head)
         let found = Ccx.definition(&doc, cursor(text, offset));
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(openidea_plugin::text::offset(text, found[0].range.start), Some(tag_at));
+    }
+
+    #[test]
+    fn a_shadowed_variable_keeps_its_own_type() {
+        let text = "\
+module m;
+struct A { int tag; };
+struct B { int tag; };
+int first(A *p) { return p->tag; }
+int second(B *p) { return p->tag; }
+";
+        let a_tag = text.find("int tag;").unwrap() + "int ".len();
+        let b_tag = text.rfind("int tag;").unwrap() + "int ".len();
+        let (_mock, doc) = project(&[("src/m.ccx", text)], "src/m.ccx", text);
+        let first_at = text.find("p->tag").unwrap() + "p->".len();
+        let second_at = text.rfind("p->tag").unwrap() + "p->".len();
+        let first = Ccx.definition(&doc, cursor(text, first_at));
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(openidea_plugin::text::offset(text, first[0].range.start), Some(a_tag), "first p->tag");
+        let second = Ccx.definition(&doc, cursor(text, second_at));
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(openidea_plugin::text::offset(text, second[0].range.start), Some(b_tag), "second p->tag");
+    }
+
+    #[test]
+    fn a_comma_declared_field_is_recorded() {
+        let text = "\
+module m;
+struct Point { int x, y; };
+int use(Point *p) { return p->x + p->y; }
+";
+        let x_at = text.find("int x, y").unwrap() + "int ".len();
+        let y_at = text.find("int x, y").unwrap() + "int x, ".len();
+        let (_mock, doc) = project(&[("src/m.ccx", text)], "src/m.ccx", text);
+        let x_use = text.find("p->x").unwrap() + "p->".len();
+        let y_use = text.find("p->y").unwrap() + "p->".len();
+        let found_x = Ccx.definition(&doc, cursor(text, x_use));
+        assert_eq!(found_x.len(), 1, "{found_x:?}");
+        assert_eq!(openidea_plugin::text::offset(text, found_x[0].range.start), Some(x_at));
+        let found_y = Ccx.definition(&doc, cursor(text, y_use));
+        assert_eq!(found_y.len(), 1, "{found_y:?}");
+        assert_eq!(openidea_plugin::text::offset(text, found_y[0].range.start), Some(y_at));
+    }
+
+    #[test]
+    fn an_out_of_line_method_body_finds_self_members() {
+        let text = "\
+module m;
+struct Counter { int value; };
+void Counter::add(Counter *self, int n) { self->value += n; }
+";
+        let value_at = text.find("int value;").unwrap() + "int ".len();
+        let (_mock, doc) = project(&[("src/m.ccx", text)], "src/m.ccx", text);
+        let use_at = text.find("self->value").unwrap() + "self->".len();
+        let found = Ccx.definition(&doc, cursor(text, use_at));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(openidea_plugin::text::offset(text, found[0].range.start), Some(value_at));
+    }
+
+    #[test]
+    fn a_struct_returning_function_does_not_swallow_later_declarations() {
+        let text = "\
+module m;
+struct Box { int n; };
+export struct Box create_box(unsigned count) { Box b; return b; }
+struct Later { int tag; };
+int use(Later *p) { return p->tag; }
+";
+        let tag_at = text.find("int tag;").unwrap() + "int ".len();
+        let (_mock, doc) = project(&[("src/m.ccx", text)], "src/m.ccx", text);
+        let offset = text.rfind("p->tag").unwrap() + "p->".len();
+        let found = Ccx.definition(&doc, cursor(text, offset));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(openidea_plugin::text::offset(text, found[0].range.start), Some(tag_at));
+        assert!(
+            syntax::parse(text).structs.iter().any(|s| s.name == "Later"),
+            "Later must survive the struct-returning function"
+        );
+    }
+
+    #[test]
+    fn static_assert_is_not_a_declaration() {
+        let text = "module m;\nstatic_assert(1, \"bad\");\nstruct Box { int n; };\n";
+        let file = syntax::parse(text);
+        assert!(!file.declarations.iter().any(|d| d.name == "static_assert"), "{:?}", file.declarations);
+    }
+
+    #[test]
+    fn a_nested_aggregate_does_not_leak_its_members_as_fields() {
+        let text = "\
+module m;
+struct Outer {
+    struct {
+        int a, b;
+    } pair;
+    struct Hidden hidden;
+    int c;
+};
+";
+        let file = syntax::parse(text);
+        let outer = file.structs.iter().find(|s| s.name == "Outer").expect("Outer");
+        let names: Vec<&str> = outer.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["pair", "hidden", "c"], "{names:?}");
+    }
+
+    #[test]
+    fn a_pointer_returning_function_does_not_swallow_later_declarations() {
+        let text = "\
+module m;
+struct Meter { int value; };
+struct Counter { int value; };
+struct Counter *next_counter(struct Meter *meter)
+{
+    static Counter c;
+    return &c;
+}
+int main(void)
+{
+    return 0;
+}
+";
+        let file = syntax::parse(text);
+        let names: Vec<&str> = file.declarations.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"next_counter"), "{names:?}");
+        assert!(names.contains(&"main"), "{names:?}");
+        assert!(file.structs.iter().any(|s| s.name == "Counter"), "{names:?}");
+    }
+
+    #[test]
+    fn a_parameter_does_not_leak_into_another_function() {
+        let text = "\
+module m;
+struct B { int tag; };
+B *p;
+struct A { int tag; };
+int f(A *p) { return p->tag; }
+int g(void) { return p->tag; }
+";
+        let b_tag = text.find("int tag;").unwrap() + "int ".len();
+        let a_tag = text.rfind("int tag;").unwrap() + "int ".len();
+        let (_mock, doc) = project(&[("src/m.ccx", text)], "src/m.ccx", text);
+        let in_f = text.find("p->tag").unwrap() + "p->".len();
+        let in_g = text.rfind("p->tag").unwrap() + "p->".len();
+        let found_f = Ccx.definition(&doc, cursor(text, in_f));
+        assert_eq!(found_f.len(), 1, "{found_f:?}");
+        assert_eq!(openidea_plugin::text::offset(text, found_f[0].range.start), Some(a_tag), "in f");
+        let found_g = Ccx.definition(&doc, cursor(text, in_g));
+        assert_eq!(found_g.len(), 1, "{found_g:?}");
+        assert_eq!(openidea_plugin::text::offset(text, found_g[0].range.start), Some(b_tag), "in g");
+    }
+
+    #[test]
+    fn a_qualified_local_is_recorded_without_a_local_structure() {
+        let text = "\
+module m;
+import heap as heap;
+int use(void)
+{
+    heap::Table table;
+    return 0;
+}
+";
+        let file = syntax::parse(text);
+        assert!(file.variables.iter().any(|v| v.name == "table" && v.ty == "heap::Table"), "{:?}", file.variables);
     }
     #[test]
     fn a_structure_without_an_matching_impl_answers_nothing() {
