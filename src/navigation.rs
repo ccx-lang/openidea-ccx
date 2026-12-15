@@ -93,6 +93,39 @@ impl Providers for Ccx {
     }
 }
 
+/// The name of the function called by the parenthesised group that ends at
+/// `close` (a `)` token), when that name is a plain identifier.
+///
+/// A call reached through a member (`a.f()`) or a chain (`f()->g()`) returns
+/// `None`: only a file-scope function has its return type recorded.
+fn called(tokens: &[Token], text: &str, close: usize) -> Option<String> {
+    if &text[tokens[close].start..tokens[close].end] != ")" {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut at = close;
+    loop {
+        let word = &text[tokens[at].start..tokens[at].end];
+        match word {
+            ")" => depth += 1,
+            "(" => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        if at == 0 {
+            return None;
+        }
+        at -= 1;
+    }
+    // The callee is the identifier directly before the `(`.
+    let name = at.checked_sub(1)?;
+    (tokens[name].kind == Kind::Ident).then(|| text[tokens[name].start..tokens[name].end].to_owned())
+}
+
 /// Whether the identifier at `index` follows `.` or `->`.
 fn is_member_access(tokens: &[Token], text: &str, index: usize) -> bool {
     match index.checked_sub(1).and_then(|at| tokens.get(at)) {
@@ -103,36 +136,49 @@ fn is_member_access(tokens: &[Token], text: &str, index: usize) -> bool {
 
 /// The declaration of the member named at `index`, following the receiver's type.
 ///
-/// Three ways to reach a member, and each needs the receiver's type:
-/// `self->x` inside an `impl` block (the block names the structure), and `p->x` /
+/// Four ways to reach a member, and each needs the receiver's type:
+/// `self->x` inside an `impl` block (the block names the structure), `p->x` /
 /// `p.x` where `p` is a parameter or file-scope variable whose declaration names
-/// a structure this file defines. A receiver that is a call, an index, a chain or
-/// a qualified type answers nothing — its type is not in this file, and a guess
-/// would send the reader somewhere wrong.
+/// a structure, `f(…)->x` where the call's callee is a file-scope function whose
+/// return type names one, and a qualified type (`types::Operation`) reached
+/// through its import. Any other receiver — an index, a chain, a parenthesised
+/// expression — answers nothing, since a guess would send the reader somewhere
+/// wrong.
 fn member(file: &syntax::File, document: &str, text: &str, tokens: &[Token], index: usize) -> Vec<Location> {
     let name = &text[tokens[index].start..tokens[index].end];
-    let access = index.checked_sub(1).and_then(|at| tokens.get(at));
-    let Some(access) = access else {
+    let Some(access) = index.checked_sub(1) else {
         return Vec::new();
     };
-    let receiver = access.start.checked_sub(1).and_then(|at| syntax::token_at(tokens, at));
-    let Some(receiver) = receiver else {
+    let access_start = tokens[access].start;
+    // The receiver is the token right before the `.`/`->`. Its index, not a
+    // byte offset: `token_at` prefers the identifier at a boundary, which would
+    // read `)` in `f(&m)->x` as `m`.
+    let Some(receiver) = access.checked_sub(1) else {
         return Vec::new();
     };
-    if tokens[receiver].kind != Kind::Ident {
-        return Vec::new();
-    }
     let holder = &text[tokens[receiver].start..tokens[receiver].end];
-    // `self` inside a method body is the enclosing block's structure.
-    // `self` inside an `impl` block takes the block's structure; in an out-of-line
-    // `Counter::add(Counter *self, …)` body there is no block, but the parameter
-    // list recorded the receiver's type as a variable.
-    let ty = match holder {
-        "self" => file
-            .impl_at(access.start)
-            .map(|block| block.ty.clone())
-            .or_else(|| file.type_of("self", access.start).map(str::to_owned)),
-        variable => file.type_of(variable, access.start).map(str::to_owned),
+    let ty = if tokens[receiver].kind == Kind::Ident {
+        // `self` inside a method body is the enclosing block's structure.
+        // `self` inside an `impl` block takes the block's structure; in an out-of-line
+        // `Counter::add(Counter *self, …)` body there is no block, but the parameter
+        // list recorded the receiver's type as a variable.
+        match holder {
+            "self" => file
+                .impl_at(access_start)
+                .map(|block| block.ty.clone())
+                .or_else(|| file.type_of("self", access_start).map(str::to_owned)),
+            variable => file.type_of(variable, access_start).map(str::to_owned),
+        }
+    } else if holder == ")" {
+        // `next_counter(&meter)->add(14)`: the call's result has the type the
+        // callee returns, which the parser recorded for this file's functions.
+        let called = called(tokens, text, receiver);
+        match called {
+            Some(callee) => file.returns(&callee).map(str::to_owned),
+            None => None,
+        }
+    } else {
+        None
     };
     let Some(ty) = ty else {
         return Vec::new();

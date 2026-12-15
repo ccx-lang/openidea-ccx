@@ -46,7 +46,7 @@ This file is the short list of what a change has to keep true.
 - **Resolution is syntactic and never guesses.** Names are read from a token stream (never
   matched against raw text, so a `::` in a string is not a reference). Anything ambiguous
   answers nothing: two `#config` aliases bound to different modules, a caret already on the
-  declaration, a member reached through a call, an index or a chain.
+  declaration, a member reached through an index or a chain.
 - **The parser must always advance.** It runs under the host's fuel budget (5e9 fuel per
   call; 50 ms soft budget for an edit-path call). A `}` at file scope used to leave the
   cursor where it was and spin until the host killed the call, which the IDE reported as a
@@ -68,17 +68,19 @@ This file is the short list of what a change has to keep true.
 - `p.x` / `p->x` → a field or method, from the receiver's type: `self` inside an `impl` block
   or an out-of-line `Tag::name(Counter *self, …)` body, a variable declared as a structure
   (`struct Node *head`, `Node *head`), a typedef of an anonymous aggregate
-  (`typedef struct { … } Name;`), a qualified type, or a field declared with commas
-  (`int x, y;`).
-- Not answered: a call's result, an array element, a chain through a field.
+  (`typedef struct { … } Name;`), a qualified type, a field declared with commas
+  (`int x, y;`), or a call of a function in the same file whose return type names a
+  structure (`next_counter(&meter)->add(14)`).
+- Not answered: an array element, a chain through a field, a call of a function that
+  returns no structure.
 
 `README.md` keeps the latest measurement over `vm-build`; update it when the parser changes.
-The last one: 19,577 of 28,547 member accesses resolve, none to a different name.
+The last one: 19,884 of 28,565 member accesses resolve, none to a different name.
 
 ## Checking a change
 
 ```sh
-cargo test                                   # 53 tests: 51 run, 2 ignored
+cargo test                                   # 59 tests: 57 run, 2 ignored
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check                            # rustfmt.toml: max_width 120
 CCX_CORPUS=<vm-build checkout> cargo test corpus -- --ignored   # parser over the real corpus

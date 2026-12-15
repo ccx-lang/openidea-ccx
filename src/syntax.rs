@@ -108,6 +108,14 @@ pub(crate) struct Variable {
     pub scope: (usize, usize),
 }
 
+/// A file-scope function and the structure its return type names:
+/// `struct Counter *next_counter(…)` → `next_counter` → `Counter`.
+#[derive(Clone, Debug)]
+pub(crate) struct Function {
+    pub name: String,
+    pub ty: String,
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct File {
     pub tokens: Vec<Token>,
@@ -118,6 +126,10 @@ pub(crate) struct File {
     /// structures this file defines survive `parse`; anything else could not be
     /// reached without reading another file.
     pub variables: Vec<Variable>,
+    /// `struct Counter *next_counter(…)` — a function and the structure its
+    /// return type names, so `next_counter(…)->value` can be answered. Filtered
+    /// like `variables` in `parse`.
+    pub functions: Vec<Function>,
 }
 
 impl File {
@@ -143,6 +155,11 @@ impl File {
             })
             .max_by_key(|variable| variable.at)
             .map(|variable| variable.ty.as_str())
+    }
+
+    /// The structure the function `name` returns.
+    pub(crate) fn returns(&self, name: &str) -> Option<&str> {
+        self.functions.iter().find(|function| function.name == name).map(|function| function.ty.as_str())
     }
 
     /// The structure whose `impl` block covers `offset`, for `self` inside a
@@ -285,6 +302,7 @@ pub(crate) fn parse(text: &str) -> File {
     // defines and a qualified `alias::Name` are both worth keeping.
     let known: Vec<String> = file.structs.iter().map(|structure| structure.name.clone()).collect();
     file.variables.retain(|variable| variable.ty.contains("::") || known.contains(&variable.ty));
+    file.functions.retain(|function| function.ty.contains("::") || known.contains(&function.ty));
     file
 }
 
@@ -937,6 +955,9 @@ impl<'a> Parser<'a> {
     /// A declaration that is not a type or a `typedef`: a function with a body,
     /// a prototype, or a variable. Only the function name is kept.
     fn declarator(&mut self, file: &mut File) {
+        // The start of the declaration, for the return type of a function whose
+        // name is found further along.
+        let start = self.i;
         while self.i < self.tokens.len() {
             let word = self.at(0);
             match word {
@@ -978,6 +999,15 @@ impl<'a> Parser<'a> {
                         // uses.
                         let owner = (at >= 2 && self.word(at - 1) == "::" && self.tokens[at - 2].kind == Kind::Ident)
                             .then(|| self.word(at - 2).to_owned());
+                        // A function returning a structure this file may define:
+                        // `struct Counter *next_counter(…)` records
+                        // `next_counter -> Counter`. A method (`T::name`) is left
+                        // to the `impl` record, where its owner is known.
+                        if owner.is_none()
+                            && let Some(ty) = self.type_name(start, at)
+                        {
+                            file.functions.push(Function { name: name.clone(), ty });
+                        }
                         self.params(file);
                         // A trailing `const` marks a read-only receiver on a method.
                         self.eat("const");

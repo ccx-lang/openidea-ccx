@@ -268,8 +268,9 @@ head->next->tag = 3;
 
 #[test]
 fn a_receiver_of_unknown_type_answers_nothing() {
-    // A call's result, an index, and a qualified type: none of their types is
-    // in this file, and a guess would send the reader somewhere wrong.
+    // An index and a qualified type whose module is not in the fixture: neither
+    // type is in this file, and a guess would send the reader somewhere wrong.
+    // The call's result is answered now that a function records its return type.
     let text = "\
 module ccx.main;
 struct P {
@@ -285,7 +286,12 @@ q->x = 3;
 }
 ";
     let (_mock, doc) = project(&[("src/main.ccx", text)], "src/main.ccx", text);
-    for needle in ["make()->tag", "list[i].tag", "q->x"] {
+    let tag_at = find(text, "int tag;") + "int ".len();
+    let called_at = find(text, "make()->tag") + "make()->".len();
+    let found = Ccx.definition(&doc, cursor(text, called_at));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(openidea_plugin::text::offset(text, found[0].range.start), Some(tag_at));
+    for needle in ["list[i].tag", "q->x"] {
         let name = needle.rsplit(['.', '>']).next().unwrap();
         let offset = find(text, needle) + needle.rfind(name).unwrap();
         assert_eq!(Ccx.definition(&doc, cursor(text, offset)), [], "{needle}");
@@ -665,4 +671,63 @@ fn a_fixture_claiming_the_same_module_does_not_answer() {
 #[test]
 fn a_module_line_without_its_semicolon_is_not_that_module() {
     assert!(!declares_module("module ccx.types\nexport struct Foo {\n    int n;\n};\n", "ccx.types"));
+}
+
+#[test]
+fn a_member_through_a_call_result_follows_the_return_type() {
+    // `next_counter(&meter)->add(14)` and `->value`: the call's result is a
+    // Counter, so `add` and `value` are its members.
+    let text = "\
+module m;
+struct Meter {
+    int marker;
+    struct Counter counter;
+};
+struct Counter {
+    int value;
+    void add(struct Counter *self, int delta);
+};
+void Counter::add(struct Counter *self, int delta) {
+    self->value += delta;
+}
+struct Counter *next_counter(struct Meter *meter) {
+    return &meter.counter;
+}
+int main(void) {
+    struct Meter meter = {0};
+    next_counter(&meter)->add(14);
+    next_counter(&meter)->value = 0;
+    return 0;
+}
+";
+    let (_mock, doc) = project(&[("src/m.ccx", text)], "src/m.ccx", text);
+    let add_at = text.find("Counter::add").unwrap() + "Counter::".len();
+    let value_at = text.find("int value;").unwrap() + "int ".len();
+    let add_use = text.find("->add(").unwrap() + "->".len();
+    let found_add = Ccx.definition(&doc, cursor(text, add_use));
+    assert_eq!(found_add.len(), 1, "{found_add:?}");
+    assert_eq!(openidea_plugin::text::offset(text, found_add[0].range.start), Some(add_at));
+    let value_use = text.find("->value").unwrap() + "->".len();
+    let found_value = Ccx.definition(&doc, cursor(text, value_use));
+    assert_eq!(found_value.len(), 1, "{found_value:?}");
+    assert_eq!(openidea_plugin::text::offset(text, found_value[0].range.start), Some(value_at));
+}
+
+#[test]
+fn a_function_without_a_structure_return_answers_nothing_through_a_call() {
+    let text = "\
+module m;
+struct Box {
+    int n;
+};
+int count(void) {
+    return 1;
+}
+int main(void) {
+    return count()->n;
+}
+";
+    let (_mock, doc) = project(&[("src/m.ccx", text)], "src/m.ccx", text);
+    let offset = text.find("->n").unwrap() + "->".len();
+    assert_eq!(Ccx.definition(&doc, cursor(text, offset)), []);
 }
