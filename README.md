@@ -156,14 +156,16 @@ declared with commas (`int x, y;`) is recorded under every name it gives. A name
 declared more than once resolves to the nearest declaration at or before the caret
 that is still in scope, so a later function's `B *p` does not take over an earlier
 `A *p`. A call's result follows the callee's return type when the callee is a
-function in the same file (`next_counter(&meter)->add(14)`: `struct Counter
-*next_counter(…)` records `next_counter -> Counter`). A qualified type
-(`types::Operation`, `heap::Handle`) reaches the module through its `import` and
-its members are looked up there. Anything else - an array element, a chain
-through a field, a call of a function that returns no structure - answers nothing
-rather than guessing.
+bare function in the same file (`next_counter(&meter)->add(14)`: `struct Counter
+*next_counter(…)` records `next_counter -> Counter`); a call through a member or
+another module (`a.f()`, `a::f()`) does not, since that callee's type is not in
+this file. A qualified type (`types::Operation`, `heap::Handle`) reaches the
+module through its `import` and its members are looked up there. A local declared
+in a `for` initialiser (`for (const struct Node *it = head; …)`) counts like any
+other. Anything else - an array element, a chain through a field, a call of a
+function that returns no structure - answers nothing rather than guessing.
 
-Measured over vm-build: 19,884 of its 28,565 member accesses resolve, with no
+Measured over vm-build: 19,891 of its 28,565 member accesses resolve, with no
 answer pointing at a different name; the rest are the shapes above.
 
 ## What it does not do yet

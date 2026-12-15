@@ -731,3 +731,71 @@ int main(void) {
     let offset = text.find("->n").unwrap() + "->".len();
     assert_eq!(Ccx.definition(&doc, cursor(text, offset)), []);
 }
+
+#[test]
+fn a_loop_variable_declared_in_a_for_initialiser_is_recorded() {
+    // 8f542f0 made `locals()` skip every `( … )`, so a `for (Node *it = …; …)`
+    // initialiser lost its variable: `it->x` answered nothing.
+    let text = "\
+module m;
+struct Node {
+    int value;
+};
+int sum(struct Node *head) {
+    int total = 0;
+    for (const struct Node *it = head; it != 0; ++it) {
+        total += it->value;
+    }
+    return total;
+}
+";
+    let (_mock, doc) = project(&[("src/m.ccx", text)], "src/m.ccx", text);
+    let value_at = text.find("int value;").unwrap() + "int ".len();
+    let offset = text.find("it->value").unwrap() + "it->".len();
+    let found = Ccx.definition(&doc, cursor(text, offset));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(openidea_plugin::text::offset(text, found[0].range.start), Some(value_at));
+}
+
+#[test]
+fn a_call_through_a_member_or_a_qualified_name_answers_nothing() {
+    // `called()` says a member call (`holder.f()`) or a qualified call
+    // (`other::f()`) is not a plain file-scope function; its return type is not
+    // this file's to know. A same-named local `f` must not lend its type.
+    let text = "\
+module m;
+struct Box {
+    int tag;
+};
+struct Holder {
+    int n;
+};
+struct Other {
+    int tag;
+};
+static struct Box *f(void) {
+    return 0;
+}
+impl Holder {
+    struct Other *f(void) { return 0; }
+}
+int main(void) {
+    struct Holder holder = {0};
+    holder.f()->tag;
+    other::f()->tag;
+    f()->tag;
+    return 0;
+}
+";
+    let (_mock, doc) = project(&[("src/m.ccx", text)], "src/m.ccx", text);
+    let box_tag = text.find("int tag;").unwrap() + "int ".len();
+    for needle in ["holder.f()->tag", "other::f()->tag"] {
+        let offset = text.find(needle).unwrap() + needle.rfind("tag").unwrap();
+        assert_eq!(Ccx.definition(&doc, cursor(text, offset)), [], "{needle}");
+    }
+    // A plain call still follows the return type.
+    let offset = text.rfind("f()->tag;").unwrap() + "f()->".len();
+    let found = Ccx.definition(&doc, cursor(text, offset));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(openidea_plugin::text::offset(text, found[0].range.start), Some(box_tag));
+}

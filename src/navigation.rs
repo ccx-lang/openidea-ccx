@@ -121,9 +121,20 @@ fn called(tokens: &[Token], text: &str, close: usize) -> Option<String> {
         }
         at -= 1;
     }
-    // The callee is the identifier directly before the `(`.
+    // The callee is the identifier directly before the `(`, and only a bare
+    // one: `a.f(…)` and `a::f(…)` name a member or another module's function,
+    // whose return type this file does not record.
     let name = at.checked_sub(1)?;
-    (tokens[name].kind == Kind::Ident).then(|| text[tokens[name].start..tokens[name].end].to_owned())
+    if tokens[name].kind != Kind::Ident {
+        return None;
+    }
+    let qualified = name
+        .checked_sub(1)
+        .is_some_and(|before| matches!(&text[tokens[before].start..tokens[before].end], "." | "->" | "::"));
+    if qualified {
+        return None;
+    }
+    Some(text[tokens[name].start..tokens[name].end].to_owned())
 }
 
 /// Whether the identifier at `index` follows `.` or `->`.

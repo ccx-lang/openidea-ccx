@@ -334,12 +334,18 @@ fn locals(file: &mut File, text: &str) {
     // sits in and `type_of` can tell a shadow from a sibling's name.
     let closes = brace_closes(&file.tokens, text);
     let mut open: Vec<usize> = Vec::new();
-    // Declarations inside `( … )` are parameters: `params` records them with the
-    // enclosing body's span, and a prototype's names must not outlive it.
+    // Declarations inside a parameter list are `params`' business: it records
+    // them with the enclosing body's span, and a prototype's names must not
+    // outlive it. A `for ( … )` initialiser is not a parameter list though, so
+    // the `(` after a control keyword opens a plain grouping.
     let mut paren = 0usize;
     for at in 0..file.tokens.len() {
         if word(at) == "(" {
-            paren += 1;
+            let control =
+                at.checked_sub(1).is_some_and(|before| matches!(word(before), "for" | "if" | "while" | "switch"));
+            if !control {
+                paren += 1;
+            }
             continue;
         }
         if word(at) == ")" {

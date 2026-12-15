@@ -69,18 +69,18 @@ This file is the short list of what a change has to keep true.
   or an out-of-line `Tag::name(Counter *self, …)` body, a variable declared as a structure
   (`struct Node *head`, `Node *head`), a typedef of an anonymous aggregate
   (`typedef struct { … } Name;`), a qualified type, a field declared with commas
-  (`int x, y;`), or a call of a function in the same file whose return type names a
+  (`int x, y;`), or a call of a bare function in the same file whose return type names a
   structure (`next_counter(&meter)->add(14)`).
 - Not answered: an array element, a chain through a field, a call of a function that
-  returns no structure.
+  returns no structure, and `a.f()->x` / `a::f()->x` (a member or another module's callee).
 
 `README.md` keeps the latest measurement over `vm-build`; update it when the parser changes.
-The last one: 19,884 of 28,565 member accesses resolve, none to a different name.
+The last one: 19,891 of 28,565 member accesses resolve, none to a different name.
 
 ## Checking a change
 
 ```sh
-cargo test                                   # 59 tests: 57 run, 2 ignored
+cargo test                                   # 61 tests: 59 run, 2 ignored
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check                            # rustfmt.toml: max_width 120
 CCX_CORPUS=<vm-build checkout> cargo test corpus -- --ignored   # parser over the real corpus
