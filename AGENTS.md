@@ -8,6 +8,18 @@ Wasm component (`plugin.toml` id `ccx-lang.ccx`, category `languages`, activated
 `README.md` is the user-facing description (what it does, how it colours, how to install).
 This file is the short list of what a change has to keep true.
 
+## Plugin documentation
+
+`plugin.toml`, the exports in `src/lib.rs` and the SDK are OpenIDEA's plugin API. Those pages
+are the authority; this file does not repeat them.
+
+- Writing plugins, the full reference: <https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md>
+- Docs site: <https://openidea.sh/en/plugins> · <https://openidea.sh/zh/plugins> — manifest,
+  capabilities, lifecycle, versioning, testing, publishing/packaging, guides/language-features,
+  guides/indexing
+- Rust SDK: <https://github.com/l0ng-ai/openidea/tree/main/sdk/rust/openidea-plugin>
+- WIT interfaces: <https://github.com/l0ng-ai/openidea/tree/main/wit>
+
 ## Layout
 
 | Path | What |
