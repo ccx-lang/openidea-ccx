@@ -53,6 +53,10 @@ impl Providers for Ccx {
         if tokens[index].kind != Kind::Ident {
             return Vec::new();
         }
+        // Before a member: the dots of `import ccx.types;` are not field accesses.
+        if let Some(module) = imported_at(tokens, text, index) {
+            return module_files(&doc.path, &module);
+        }
         // `p->x`, `p.x`, `self->x`: a member. The receiver's type decides which
         // structure to look in, so this needs no more than a declaration the file
         // already holds.
@@ -208,6 +212,38 @@ fn methods(file: &syntax::File, ty: &str, name: &str) -> Vec<(usize, usize)> {
         .filter(|method| method.name == name)
         .map(|method| (method.start, method.end))
         .collect()
+}
+
+/// The module named by the `import` statement whose path or alias is at `index`.
+fn imported_at(tokens: &[Token], text: &str, index: usize) -> Option<String> {
+    let word = |at: usize| &text[tokens[at].start..tokens[at].end];
+    let import = (0..index)
+        .rev()
+        .take_while(|&at| tokens[at].kind == Kind::Ident || word(at) == ".")
+        .find(|&at| word(at) == "import")?;
+    let (module, end) = syntax::dotted_name(tokens, text, import + 1)?;
+    // `end` is the `as`, when there is one, and the alias follows it.
+    (index < end || index == end + 1 && word(end) == "as").then_some(module)
+}
+
+/// The file of `module`, at the name in its `module` line: the module's own file
+/// rather than its parts, and one for each platform it has an alternative for.
+fn module_files(document: &str, module: &str) -> Vec<Location> {
+    let Some(project) = host::project_of(document) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for sources in module_units(&project, module) {
+        if let Some((path, text)) = sources.first()
+            && let Some((_, start, end)) = module_line(text)
+        {
+            let file = location(path, text, start, end);
+            if !found.contains(&file) {
+                found.push(file);
+            }
+        }
+    }
+    found
 }
 
 /// What `find` answers in each unit that is `module`, seen from `document`.
@@ -460,32 +496,25 @@ fn declares_module(text: &str, module: &str) -> bool {
 }
 
 /// The module `text` says it is, in the `module a.b;` it opens with.
+fn declared_module(text: &str) -> Option<String> {
+    module_line(text).map(|(name, ..)| name)
+}
+
+/// The name in the `module a.b;` that `text` opens with, and its span.
 ///
 /// Only the head of the file is lexed: the declaration precedes every other
 /// statement, and a candidate read for this check alone should not cost a full
 /// token stream. Measured on `vm-build`: no `module` line sits past the 40th.
-fn declared_module(text: &str) -> Option<String> {
+fn module_line(text: &str) -> Option<(String, usize, usize)> {
     let head = &text[..head_end(text)];
     let tokens = syntax::lex(head);
-    let word = |at: usize| -> &str {
-        match tokens.get(at) {
-            Some(token) => &head[token.start..token.end],
-            None => "",
-        }
-    };
-    let ident = |at: usize| tokens.get(at).is_some_and(|token| token.kind == Kind::Ident);
-    if word(0) != "module" || !ident(1) {
+    let is = |at: usize, want: &str| tokens.get(at).is_some_and(|token| &head[token.start..token.end] == want);
+    if !is(0, "module") {
         return None;
     }
-    // The name is dotted, and module source keeps each `.` a token of its own.
-    let mut name = word(1).to_owned();
-    let mut at = 2;
-    while word(at) == "." && ident(at + 1) {
-        name.push('.');
-        name.push_str(word(at + 1));
-        at += 2;
-    }
-    (word(at) == ";").then_some(name)
+    // Module source keeps each `.` a token of its own.
+    let (name, end) = syntax::dotted_name(&tokens, head, 1)?;
+    is(end, ";").then(|| (name, tokens[1].start, tokens[end - 1].end))
 }
 
 /// The byte offset after the 40th line, or the whole text when it is shorter.

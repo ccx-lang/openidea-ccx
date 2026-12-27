@@ -1209,6 +1209,23 @@ impl Aliases {
     }
 }
 
+/// The dotted name starting at token `at`, as in `ccx.types`, and the index of
+/// the token after it.
+pub(crate) fn dotted_name(tokens: &[Token], text: &str, at: usize) -> Option<(String, usize)> {
+    let first = tokens.get(at).filter(|token| token.kind == Kind::Ident)?;
+    let mut name = text[first.start..first.end].to_owned();
+    let mut end = at + 1;
+    while let (Some(dot), Some(segment)) = (tokens.get(end), tokens.get(end + 1))
+        && &text[dot.start..dot.end] == "."
+        && segment.kind == Kind::Ident
+    {
+        name.push('.');
+        name.push_str(&text[segment.start..segment.end]);
+        end += 2;
+    }
+    Some((name, end))
+}
+
 pub(crate) fn import_aliases(tokens: &[Token], text: &str) -> Aliases {
     let mut aliases = Aliases::default();
     let mut i = 0;
@@ -1217,24 +1234,10 @@ pub(crate) fn import_aliases(tokens: &[Token], text: &str) -> Aliases {
             i += 1;
             continue;
         }
-        // The path: one identifier, then `.` and another, as in `ccx.types`.
-        let mut name_end = i + 1;
-        let mut path = match tokens.get(name_end) {
-            Some(token) if token.kind == Kind::Ident => text[token.start..token.end].to_owned(),
-            _ => {
-                i += 1;
-                continue;
-            }
+        let Some((path, mut name_end)) = dotted_name(tokens, text, i + 1) else {
+            i += 1;
+            continue;
         };
-        name_end += 1;
-        while let (Some(dot), Some(segment)) = (tokens.get(name_end), tokens.get(name_end + 1))
-            && &text[dot.start..dot.end] == "."
-            && segment.kind == Kind::Ident
-        {
-            path.push('.');
-            path.push_str(&text[segment.start..segment.end]);
-            name_end += 2;
-        }
         let mut alias = path.rsplit('.').next().unwrap_or(&path).to_owned();
         if let Some(word) = tokens.get(name_end)
             && &text[word.start..word.end] == "as"

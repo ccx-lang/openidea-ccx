@@ -81,6 +81,7 @@ are the authority; this file does not repeat them.
   of the file or, in a `module-part`, of its module. The root manifests list a module's
   files; one they do not register is found by its own `module` line (`glob` narrows the
   candidates). A `#config` pair that binds one alias to two modules answers nothing.
+- The path or alias of an `import` statement → the module's own file, at its `module` line.
 - A bare name → its declaration in the file it is written in, or in another part of the module.
 - `p.x` / `p->x` → a field or method, from the receiver's type: `self` inside an `impl` block
   or an out-of-line `Tag::name(Counter *self, …)` body, a variable declared as a structure

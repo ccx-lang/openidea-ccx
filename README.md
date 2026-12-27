@@ -121,6 +121,9 @@ come from a `providers` `definition` callback (`src/navigation.rs`), which the
 editor asks through `lsp_goto(kind=definition)` - the same path a language server
 answers on.
 
+In `import ccx.location as source;`, the path and the alias open the module's own
+file, at the name in its `module` line.
+
 Names are resolved on a token stream from `src/syntax.rs`, which follows the
 compiler's own lexer (`src/parse.ccx`, in the mode `c_parser_init` selects) and the
 declaration grammar `LANGUAGE.md` describes. Nothing is matched against raw text,

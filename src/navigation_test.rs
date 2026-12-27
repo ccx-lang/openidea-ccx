@@ -1022,3 +1022,45 @@ fn module_parts_of_the_corpus_resolve() {
 fn dir_is(path: &std::path::Path, parent: &std::path::Path) -> bool {
     path.parent() == Some(parent)
 }
+
+#[test]
+fn an_import_opens_the_module_file() {
+    let main = "module app.main;\nimport app.store as storage;\nimport app.clock;\nimport app.gone as gone;\n#config[target.os == \"linux\"]\nimport app.types as storage;\nint main(void) { return 0; }\n";
+    let linux = "// one\nmodule app.clock;\n";
+    let darwin = "module app.clock;\n";
+    let files = [
+        ("build.ccx", MANIFEST),
+        ("src/main.ccx", main),
+        ("src/store.ccx", STORE),
+        ("src/store/slots.ccx", SLOTS),
+        ("src/store/use.ccx", USE),
+        ("src/types.ccx", TYPES),
+        ("src/clock.ccx", linux),
+        ("src/clock_darwin.ccx", darwin),
+    ];
+    let (_mock, doc) = project(&files, "src/main.ccx", main);
+    let opens = |before: &str, name: &str| -> Vec<(String, u32, u32, u32)> {
+        let from = main.find(before).unwrap();
+        let offset = from + main[from..].find(name).unwrap();
+        Ccx.definition(&doc, position(main, offset + 1))
+            .into_iter()
+            .map(|found| (found.path, found.range.start.line, found.range.start.character, found.range.end.character))
+            .collect()
+    };
+    // The module's own file, not its parts, at the name in its `module` line.
+    let store = [("/project/src/store.ccx".to_owned(), 0, 7, 16)];
+    assert_eq!(opens("import app.store", "store"), store);
+    assert_eq!(opens("import app.store", "app"), store);
+    assert_eq!(opens("import app.store", "storage"), store);
+    // Two imports may share an alias; each statement still names one module.
+    assert_eq!(opens("import app.types", "storage"), [("/project/src/types.ccx".to_owned(), 0, 7, 16)]);
+    // Both alternatives of a module no manifest registers.
+    assert_eq!(
+        opens("import app.clock", "clock"),
+        [("/project/src/clock.ccx".to_owned(), 1, 7, 16), ("/project/src/clock_darwin.ccx".to_owned(), 0, 7, 16)]
+    );
+    // The words of the statement and a module without a file open nothing.
+    assert!(opens("import app.store", "import").is_empty());
+    assert!(opens("import app.store", "as ").is_empty());
+    assert!(opens("import app.gone", "gone").is_empty());
+}
