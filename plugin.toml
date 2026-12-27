@@ -1,6 +1,6 @@
 id = "ccx-lang.ccx"
 name = "CCX"
-version = "0.1.1"
+version = "0.1.2"
 description = "CCX language support: file detection, comments, indentation, highlighting, folding and go to declaration."
 authors = []
 engines.openidea = "^1.22"
