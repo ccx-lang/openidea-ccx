@@ -27,7 +27,8 @@ are the authority; this file does not repeat them.
 | `src/lib.rs` | The lexer and `SyntaxProvider::highlights` / `::folding` |
 | `src/syntax.rs` | The declaration-level parser: tokens, declarations, structures, `impl` blocks, variables |
 | `src/navigation.rs` | The definition provider (`providers` → `definition`) |
-| `src/lib_test.rs`, `src/syntax_test.rs`, `src/navigation_test.rs` | Unit tests of each file above, pulled in by `#[cfg(test)] #[path = "…"] mod tests;` |
+| `src/manifest.rs` | Which files make up a module: the manifest's `module` / `module-part` lines |
+| `src/lib_test.rs`, `src/syntax_test.rs`, `src/navigation_test.rs`, `src/manifest_test.rs` | Unit tests of each file above, pulled in by `#[cfg(test)] #[path = "…"] mod tests;` |
 | `languages/ccx.toml` | The language definition (comments, indent, `[editing]`) |
 | `plugin.toml` | The manifest: id, version, `engines.openidea`, `contributes`, capabilities |
 | `examples/` | `tokens`, `qualified`, `preview` — print tokens / an HTML fragment to judge colours |
@@ -59,6 +60,9 @@ are the authority; this file does not repeat them.
   matched against raw text, so a `::` in a string is not a reference). Anything ambiguous
   answers nothing: two `#config` aliases bound to different modules, a caret already on the
   declaration, a member reached through an index or a chain.
+- **A module is what the manifest says.** `module-part` appends files to a module, and
+  they resolve as one file. Two files with the same `module` line are not enough: they
+  may be alternatives for two platforms, which never answer for each other.
 - **The parser must always advance.** It runs under the host's fuel budget (5e9 fuel per
   call; 50 ms soft budget for an edit-path call). A `}` at file scope used to leave the
   cursor where it was and spin until the host killed the call, which the IDE reported as a
@@ -73,10 +77,11 @@ are the authority; this file does not repeat them.
 
 ## What resolves, and what deliberately does not
 
-- `types::Foo` → the file whose own `module` line exports `Foo`, found through the file's
-  `import` alias (`glob` narrows the candidates; a `#config` pair that binds one alias to two
-  modules answers nothing).
-- A bare name → its declaration in the file it is written in.
+- `types::Foo` → the file of that module that declares `Foo`, found through the `import` alias
+  of the file or, in a `module-part`, of its module. The root manifests list a module's
+  files; one they do not register is found by its own `module` line (`glob` narrows the
+  candidates). A `#config` pair that binds one alias to two modules answers nothing.
+- A bare name → its declaration in the file it is written in, or in another part of the module.
 - `p.x` / `p->x` → a field or method, from the receiver's type: `self` inside an `impl` block
   or an out-of-line `Tag::name(Counter *self, …)` body, a variable declared as a structure
   (`struct Node *head`, `Node *head`), a typedef of an anonymous aggregate
@@ -92,7 +97,7 @@ The last one: 19,891 of 28,565 member accesses resolve, none to a different name
 ## Checking a change
 
 ```sh
-cargo test                                   # 61 tests: 59 run, 2 ignored
+cargo test                                   # the corpus tests are ignored
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check                            # rustfmt.toml: max_width 120
 CCX_CORPUS=<vm-build checkout> cargo test corpus -- --ignored   # parser over the real corpus

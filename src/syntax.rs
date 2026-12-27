@@ -34,6 +34,8 @@
 //! the name it claims. Run it with `CCX_CORPUS=<checkout> cargo test corpus --
 //! --ignored`.
 
+use std::collections::HashSet;
+
 /// What a token is. `Literal` covers both string and character literals; the
 /// parser never looks inside one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,8 +125,8 @@ pub(crate) struct File {
     pub impls: Vec<Impl>,
     pub structs: Vec<Struct>,
     /// `Type *name` / `Type name` — a variable and the structure it holds. Only
-    /// structures this file defines survive `parse`; anything else could not be
-    /// reached without reading another file.
+    /// structures the module defines, or a qualified type, survive `parse_unit`;
+    /// anything else has no members to reach.
     pub variables: Vec<Variable>,
     /// `struct Counter *next_counter(…)` — a function and the structure its
     /// return type names, so `next_counter(…)->value` can be answered. Filtered
@@ -154,6 +156,15 @@ impl File {
                     && offset < variable.scope.1
             })
             .max_by_key(|variable| variable.at)
+            .map(|variable| variable.ty.as_str())
+    }
+
+    /// The structure the file-scope object `name` holds: what the module's other
+    /// files see of this one's variables.
+    pub(crate) fn object(&self, name: &str) -> Option<&str> {
+        self.variables
+            .iter()
+            .find(|variable| variable.name == name && variable.scope.0 == 0)
             .map(|variable| variable.ty.as_str())
     }
 
@@ -291,30 +302,47 @@ pub(crate) fn token_at(tokens: &[Token], offset: usize) -> Option<usize> {
 
 /// The file's declarations and `impl` blocks.
 pub(crate) fn parse(text: &str) -> File {
-    let tokens = lex(text);
-    let closes = brace_closes(&tokens, text);
-    let mut parser = Parser { text, tokens, i: 0, closes };
-    let mut file = File::default();
-    parser.file(&mut file);
-    file.tokens = parser.tokens;
-    locals(&mut file, text);
-    // A typedef or a builtin has no members to reach. A structure this file
-    // defines and a qualified `alias::Name` are both worth keeping.
-    let known: Vec<String> = file.structs.iter().map(|structure| structure.name.clone()).collect();
-    file.variables.retain(|variable| variable.ty.contains("::") || known.contains(&variable.ty));
-    file.functions.retain(|function| function.ty.contains("::") || known.contains(&function.ty));
-    file
+    parse_unit(&[text]).pop().unwrap_or_default()
 }
 
-/// Record every `Name *var` / `struct Name *var` whose `Name` is a structure this
-/// file defines, wherever it sits — a parameter, a file-scope object, or a local
+/// The files of one module, each parsed on its own but knowing the structures of
+/// all: a part declares `Counter *c` with the `Counter` of another part.
+///
+/// The first is the one the caret is in. The locals of the others are out of its
+/// reach, so their bodies are not searched for any.
+pub(crate) fn parse_unit(texts: &[&str]) -> Vec<File> {
+    let mut files: Vec<File> = texts
+        .iter()
+        .map(|text| {
+            let tokens = lex(text);
+            let closes = brace_closes(&tokens, text);
+            let mut parser = Parser { text, tokens, i: 0, closes };
+            let mut file = File::default();
+            parser.file(&mut file);
+            file.tokens = parser.tokens;
+            file
+        })
+        .collect();
+    let known: HashSet<String> =
+        files.iter().flat_map(|file| file.structs.iter().map(|structure| structure.name.clone())).collect();
+    for (at, (file, text)) in files.iter_mut().zip(texts).enumerate() {
+        locals(file, text, &known, at == 0);
+        // A typedef or a builtin has no members to reach. A structure the module
+        // defines and a qualified `alias::Name` are both worth keeping.
+        file.variables.retain(|variable| variable.ty.contains("::") || known.contains(&variable.ty));
+        file.functions.retain(|function| function.ty.contains("::") || known.contains(&function.ty));
+    }
+    files
+}
+
+/// Record every `Name *var` / `struct Name *var` whose `Name` is one of the module's
+/// `known` structures, wherever it sits — a parameter, a file-scope object, or a local
 /// inside a body (which the parser skips, so this reads the tokens directly).
 ///
 /// The known-structure requirement is the safety: in `a * b` the `a` would have to
 /// name a structure for this to record anything, and a structure name is not what
 /// an operand of `*` usually is.
-fn locals(file: &mut File, text: &str) {
-    let known: Vec<String> = file.structs.iter().map(|structure| structure.name.clone()).collect();
+fn locals(file: &mut File, text: &str, known: &HashSet<String>, bodies: bool) {
     // No early return when `known` is empty: a qualified type (`heap::Table table`)
     // is kept by `parse` regardless, and the bare name is filtered against `known`
     // below, so a file without its own structures still records those variables.
@@ -339,7 +367,10 @@ fn locals(file: &mut File, text: &str) {
     // outlive it. A `for ( … )` initialiser is not a parameter list though, so
     // the `(` after a control keyword opens a plain grouping.
     let mut paren = 0usize;
-    for at in 0..file.tokens.len() {
+    let mut next = 0;
+    while next < file.tokens.len() {
+        let at = next;
+        next += 1;
         if word(at) == "(" {
             let control =
                 at.checked_sub(1).is_some_and(|before| matches!(word(before), "for" | "if" | "while" | "switch"));
@@ -353,6 +384,10 @@ fn locals(file: &mut File, text: &str) {
             continue;
         }
         if word(at) == "{" {
+            if !bodies {
+                next = closes[at].saturating_add(1);
+                continue;
+            }
             open.push(at);
             continue;
         }
@@ -377,11 +412,11 @@ fn locals(file: &mut File, text: &str) {
             name_at += 2;
             qualified
         } else {
-            let tag = word(tag_at).to_owned();
-            if !known.iter().any(|structure| structure == &tag) {
+            let tag = word(tag_at);
+            if !known.contains(tag) {
                 continue;
             }
-            tag
+            tag.to_owned()
         };
         if word(name_at) == "*" {
             name_at += 1;
@@ -879,8 +914,12 @@ impl<'a> Parser<'a> {
     /// structures (`typedef struct { … } Operation;`), so the body's fields are
     /// recorded under the typedef's name: `op->kind` for `types::Operation op`
     /// needs them.
+    ///
+    /// The constants of `typedef enum { … } Type;` are declared as those of a plain
+    /// `enum` are.
     fn typedef_name(&mut self, file: &mut File) {
         self.bump();
+        let constants = self.at(0) == "enum";
         let mut depth = 0usize;
         let mut last = None;
         let mut body: Option<(usize, usize)> = None;
@@ -928,6 +967,11 @@ impl<'a> Parser<'a> {
         if let Some((name, start, end)) = last {
             if let Some((open, close)) = body
                 && close > open
+                && constants
+            {
+                self.body_constants(file, open, close);
+            } else if let Some((open, close)) = body
+                && close > open
             {
                 let fields = self.body_fields(open, close);
                 if !fields.is_empty() {
@@ -935,6 +979,28 @@ impl<'a> Parser<'a> {
                 }
             }
             file.declare(&name, start, end, true);
+        }
+    }
+
+    /// Declare the constants of the enum body between the `{` at `open` and its `}`
+    /// at `close`: the identifier that starts each item, not those in its value.
+    fn body_constants(&self, file: &mut File, open: usize, close: usize) {
+        let mut depth = 0usize;
+        let mut item_start = true;
+        for at in open + 1..close {
+            match self.word(at) {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                "," if depth == 0 => {
+                    item_start = true;
+                    continue;
+                }
+                word if item_start && self.tokens[at].kind == Kind::Ident => {
+                    file.declare(word, self.tokens[at].start, self.tokens[at].end, false);
+                }
+                _ => {}
+            }
+            item_start = false;
         }
     }
 
@@ -1113,6 +1179,20 @@ pub(crate) struct Aliases(Vec<(String, String)>);
 impl Aliases {
     fn add(&mut self, alias: &str, path: &str) {
         self.0.push((alias.to_owned(), path.to_owned()));
+    }
+
+    pub(crate) fn has(&self, alias: &str) -> bool {
+        self.0.iter().any(|(name, _)| name == alias)
+    }
+
+    pub(crate) fn extend(&mut self, other: Aliases) {
+        self.0.extend(other.0);
+    }
+
+    /// Take from `other` the aliases this one does not bind itself.
+    pub(crate) fn fill_from(&mut self, other: Aliases) {
+        let missing: Vec<_> = other.0.into_iter().filter(|(name, _)| !self.has(name)).collect();
+        self.0.extend(missing);
     }
 
     /// The one module this file imports under `alias`, or `None` when it names

@@ -74,16 +74,23 @@ fn the_file_that_declares_a_module_is_found_by_its_own_line() {
 #[test]
 fn a_bare_name_finds_its_declaration_in_the_same_file() {
     let text = "module ccx.a;\nexport struct Slot {\n    int tag;\n};\nexport int rule(int x) { return x; }\nSlot *s = 0;\nrule(1);\n";
-    let file = syntax::parse(text);
+    let (_mock, doc) = project(&[], "src/a.ccx", text);
+    let from = |offset: usize| {
+        let found = Ccx.definition(&doc, position(text, offset));
+        found.first().map(|found| {
+            let at = |position| openidea_plugin::text::offset(text, position).unwrap();
+            (at(found.range.start), at(found.range.end))
+        })
+    };
     let struct_at = text.find("struct Slot").unwrap() + "struct ".len();
     let rule_at = text.find("export int rule").unwrap() + "export int ".len();
     // A use of the type, and a call of the function.
-    assert_eq!(same_file(&file.declarations, "Slot", text.find("Slot *s").unwrap()), Some((struct_at, struct_at + 4)));
-    assert_eq!(same_file(&file.declarations, "rule", text.find("rule(1)").unwrap()), Some((rule_at, rule_at + 4)));
+    assert_eq!(from(text.find("Slot *s").unwrap()), Some((struct_at, struct_at + 4)));
+    assert_eq!(from(text.find("rule(1)").unwrap()), Some((rule_at, rule_at + 4)));
     // On the declaration itself there is nowhere to go.
-    assert_eq!(same_file(&file.declarations, "Slot", struct_at), None);
+    assert_eq!(from(struct_at), None);
     // A name this file does not declare stays unanswered.
-    assert_eq!(same_file(&file.declarations, "nope", 0), None);
+    assert_eq!(from(0), None);
 }
 
 #[test]
@@ -798,4 +805,220 @@ int main(void) {
     let found = Ccx.definition(&doc, cursor(text, offset));
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(openidea_plugin::text::offset(text, found[0].range.start), Some(box_tag));
+}
+
+const MANIFEST: &str = "target t.target\nmodule app.store src/store.ccx\nmodule-part app.store src/store/slots.ccx\nmodule-part app.store src/store/use.ccx\nmodule app.types src/types.ccx\nmodule app.main src/main.ccx\nentry app.main\n";
+const STORE: &str = "module app.store;\nimport app.types as types;\n\nstruct Slot {\n    int tag;\n    types::Item *item;\n};\nstatic Slot *current;\nstatic int open_slot(int id);\n";
+const SLOTS: &str = "module app.store;\n\nimpl Slot {\n    int id(void) { return self->tag; }\n}\nstatic int open_slot(int id) { return id; }\nSlot *next_slot(void) { return current; }\nexport int load(void) { return 1; }\n";
+const USE: &str = "module app.store;\n\nvoid run(Slot *slot, types::Item *item)\n{\n    open_slot(slot->tag);\n    slot->id();\n    current->tag = types::LIMIT;\n    next_slot()->id();\n    item->count = Slot::id(slot);\n}\n";
+const TYPES: &str =
+    "module app.types;\nexport enum { LIMIT = 4 };\nexport typedef struct Item {\n    int count;\n} Item;\n";
+const MAIN: &str = "module app.main;\nimport app.store as store;\nint main(void) { store::Slot *s; s->id(); return store::load() + store::open_slot(1); }\n";
+
+/// Where a jump from the first `name` after `before` in `doc` lands, as
+/// `file:line text-of-that-line`.
+fn jumps(extra: &[(&str, &str)], doc: &str, before: &str, name: &str) -> Vec<String> {
+    let mut files = vec![
+        ("build.ccx", MANIFEST),
+        ("src/store.ccx", STORE),
+        ("src/store/slots.ccx", SLOTS),
+        ("src/store/use.ccx", USE),
+        ("src/types.ccx", TYPES),
+        ("src/main.ccx", MAIN),
+    ];
+    for (path, text) in extra {
+        files.retain(|(known, _)| known != path);
+        files.push((path, text));
+    }
+    let text = files.iter().find(|(path, _)| *path == doc).unwrap().1;
+    let from = text.find(before).unwrap();
+    let offset = from + text[from..].find(name).unwrap();
+    let (_mock, document) = project(&files, doc, text);
+    Ccx.definition(&document, position(text, offset + 1))
+        .iter()
+        .map(|found| {
+            let path = found.path.strip_prefix("/project/").unwrap();
+            let target = files.iter().find(|(known, _)| *known == path).unwrap().1;
+            let start = openidea_plugin::text::offset(target, found.range.start).unwrap();
+            let end = openidea_plugin::text::offset(target, found.range.end).unwrap();
+            assert_eq!(&target[start..end], name);
+            format!(
+                "{path}:{} {}",
+                found.range.start.line,
+                target.lines().nth(found.range.start.line as usize).unwrap()
+            )
+        })
+        .collect()
+}
+
+const USED: &str = "src/store/use.ccx";
+
+#[test]
+fn a_module_part_reaches_the_names_of_the_other_parts() {
+    assert_eq!(jumps(&[], USED, "void run", "Slot"), ["src/store.ccx:3 struct Slot {"]);
+    // The prototype stands in the module's file, the body in a part.
+    let body = "src/store/slots.ccx:5 static int open_slot(int id) { return id; }";
+    assert_eq!(jumps(&[], USED, "{\n", "open_slot"), [body]);
+    assert_eq!(jumps(&[], "src/store.ccx", "static int", "open_slot"), [body]);
+    // The body itself has nowhere to go, and neither has an unknown name.
+    assert!(jumps(&[], "src/store/slots.ccx", "static int", "open_slot").is_empty());
+    assert!(jumps(&[], USED, "void run", "slot").is_empty());
+}
+
+#[test]
+fn a_module_part_uses_the_imports_of_its_module() {
+    assert_eq!(jumps(&[], USED, "types::LIMIT", "LIMIT"), ["src/types.ccx:1 export enum { LIMIT = 4 };"]);
+    assert_eq!(jumps(&[], USED, "item->count", "count"), ["src/types.ccx:3     int count;"]);
+    // An alias the module binds twice stays ambiguous in its parts.
+    let twice = STORE.replace("types;\n", "types;\n#config[target.os == \"linux\"]\nimport app.main as types;\n");
+    assert!(jumps(&[("src/store.ccx", &twice)], USED, "types::LIMIT", "LIMIT").is_empty());
+}
+
+#[test]
+fn a_member_is_found_in_whichever_part_declares_it() {
+    let method = "src/store/slots.ccx:3     int id(void) { return self->tag; }";
+    let field = "src/store.ccx:4     int tag;";
+    assert_eq!(jumps(&[], USED, "slot->tag", "tag"), [field]);
+    assert_eq!(jumps(&[], USED, "slot->id", "id"), [method]);
+    // A file-scope object, a call's result and `Tag::name`, all of other files.
+    assert_eq!(jumps(&[], USED, "current->", "tag"), [field]);
+    assert_eq!(jumps(&[], USED, "next_slot()->", "id"), [method]);
+    assert_eq!(jumps(&[], USED, "Slot::id", "id"), [method]);
+    assert_eq!(jumps(&[], "src/store/slots.ccx", "self->", "tag"), [field]);
+}
+
+#[test]
+fn an_import_reaches_a_name_declared_in_a_part() {
+    assert_eq!(
+        jumps(&[], "src/main.ccx", "store::load", "load"),
+        ["src/store/slots.ccx:7 export int load(void) { return 1; }"]
+    );
+    assert_eq!(
+        jumps(&[], "src/main.ccx", "s->id", "id"),
+        ["src/store/slots.ccx:3     int id(void) { return self->tag; }"]
+    );
+    // One module, one answer: the body, not the prototype as well.
+    assert_eq!(
+        jumps(&[], "src/main.ccx", "store::open_slot", "open_slot"),
+        ["src/store/slots.ccx:5 static int open_slot(int id) { return id; }"]
+    );
+    // Two manifests that list the same files do not double it.
+    let other = MANIFEST.replace("t.target", "u.target").replace("entry app.main\n", "");
+    let other = format!("{other}module app.extra src/extra.ccx\n");
+    assert_eq!(jumps(&[("other.ccx", &other)], "src/main.ccx", "store::load", "load").len(), 1);
+}
+
+#[test]
+fn a_test_source_sees_the_whole_module() {
+    let test = "module app.store;\n#test\nvoid opens(void) { open_slot(types::LIMIT); }\n";
+    let extra = [("tests/store.ccx", test)];
+    assert_eq!(jumps(&extra, "tests/store.ccx", "{ open", "open_slot").len(), 1);
+    assert_eq!(jumps(&extra, "tests/store.ccx", "types::", "LIMIT").len(), 1);
+    // Its own names are not the module's.
+    assert!(jumps(&extra, USED, "void run", "run").is_empty());
+}
+
+#[test]
+fn alternatives_of_a_module_do_not_answer_for_each_other() {
+    // One `module` line in two files, but one per target: neither is a part.
+    let linux = "module app.clock;\nint ticks(void) { return 1; }\n";
+    let darwin = "module app.clock;\nint now(void) { return ticks(); }\n";
+    let both = [("src/clock.ccx", linux), ("src/clock_darwin.ccx", darwin)];
+    assert!(jumps(&both, "src/clock_darwin.ccx", "return", "ticks").is_empty());
+    let mac = "module app.clock src/clock_darwin.ccx\nmodule-part app.clock src/clock/zone.ccx\n";
+    let gnu = "module app.clock src/clock.ccx\nmodule-part app.clock src/clock/zone.ccx\n";
+    let zone = "module app.clock;\nint zone(void) { return ticks(); }\n";
+    let listed = [both[0], both[1], ("mac.ccx", mac), ("gnu.ccx", gnu), ("src/clock/zone.ccx", zone)];
+    assert!(jumps(&listed, "src/clock_darwin.ccx", "return", "ticks").is_empty());
+    // The shared part cannot tell which of the two it is built with.
+    assert!(jumps(&listed, "src/clock/zone.ccx", "return", "ticks").is_empty());
+}
+
+#[test]
+fn a_manifest_out_of_step_with_the_files_does_not_hide_the_module() {
+    let moved = MANIFEST.replace("src/types.ccx", "src/gone.ccx");
+    assert_eq!(jumps(&[("build.ccx", &moved)], USED, "types::LIMIT", "LIMIT").len(), 1);
+    // A listed file that says it is another module is not a part.
+    let stray = SLOTS.replace("app.store", "app.other");
+    assert!(jumps(&[("src/store/slots.ccx", &stray)], USED, "slot->id", "id").is_empty());
+}
+
+/// Every distinct qualified name and member in the parts `$CCX_CORPUS`'s manifests
+/// list, asked as the editor asks it: an answer must point at the name itself.
+/// Run it with `--release`.
+#[test]
+#[ignore]
+fn module_parts_of_the_corpus_resolve() {
+    let Ok(root) = std::env::var("CCX_CORPUS") else {
+        return;
+    };
+    let root = std::path::Path::new(&root);
+    let mock = openidea_plugin::mock::MockHost::install();
+    let mut texts = std::collections::HashMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() && !name.starts_with('.') && !(dir_is(&path, root) && name == "build") {
+                pending.push(path);
+            } else if name.ends_with(".ccx") && path.is_file() {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let path = format!("/project/{}", path.strip_prefix(root).unwrap().display());
+                mock.add_file(&path, &text);
+                texts.insert(path, text);
+            }
+        }
+    }
+    let mut parts: Vec<String> = texts
+        .iter()
+        .filter(|(path, _)| path.matches('/').count() == 2)
+        .flat_map(|(_, text)| text.lines())
+        .filter_map(|line| line.strip_prefix("module-part ")?.split_whitespace().nth(1))
+        .map(|path| format!("/project/{path}"))
+        .collect();
+    parts.sort();
+    parts.dedup();
+    assert!(!parts.is_empty(), "no manifest at the root lists a part");
+    let (mut names, mut named, mut members, mut answered, mut slowest) = (0, 0, 0, 0, std::time::Duration::ZERO);
+    let mut missing = std::collections::BTreeSet::new();
+    for path in &parts {
+        let text = &texts[path];
+        let doc = Document { path: path.clone(), language: "ccx".to_owned(), version: 1, text: text.clone() };
+        let tokens = syntax::lex(text);
+        let word = |at: usize| &text[tokens[at].start..tokens[at].end];
+        let mut asked = std::collections::HashSet::new();
+        for at in 2..tokens.len() {
+            let qualified = word(at - 1) == "::";
+            if tokens[at].kind != Kind::Ident || !(qualified || is_member_access(&tokens, text, at)) {
+                continue;
+            }
+            if qualified && !asked.insert((word(at - 2), word(at))) {
+                continue;
+            }
+            let start = std::time::Instant::now();
+            let found = Ccx.definition(&doc, position(text, tokens[at].start + 1));
+            slowest = slowest.max(start.elapsed());
+            for found in &found {
+                let target = &texts[&found.path];
+                let from = openidea_plugin::text::offset(target, found.range.start).unwrap();
+                assert!(target[from..].starts_with(word(at)), "{path}: {} answers {found:?}", word(at));
+            }
+            if qualified {
+                names += 1;
+                named += usize::from(!found.is_empty());
+                if found.is_empty() {
+                    missing.insert(format!("{}::{}", word(at - 2), word(at)));
+                }
+            } else {
+                members += 1;
+                answered += usize::from(!found.is_empty());
+            }
+        }
+    }
+    println!("{} parts: {named} of {names} names, {answered} of {members} members, slowest {slowest:?}", parts.len());
+    println!("missing: {missing:?}");
+}
+
+fn dir_is(path: &std::path::Path, parent: &std::path::Path) -> bool {
+    path.parent() == Some(parent)
 }

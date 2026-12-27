@@ -199,3 +199,13 @@ fn braces_in_strings_and_comments_do_not_fold() {
     assert_eq!(folds.len(), 1);
     assert_eq!((folds[0].start_line, folds[0].end_line), (0, 4));
 }
+
+#[test]
+fn a_manifest_part_directive_is_one_keyword() {
+    let text = "module app.a src/a.ccx\n  module-part app.a src/a/b.ccx\nmodule-parts x\n";
+    assert_eq!(only(text, Highlight::Keyword), ["module", "module-part", "module"]);
+    // The dots of its module and path are not field accesses either.
+    assert!(only(text, Highlight::Property).is_empty());
+    // `module` can be a variable, and then this subtracts from it.
+    assert_eq!(only("x = module-part ;\n", Highlight::Keyword), ["module"]);
+}

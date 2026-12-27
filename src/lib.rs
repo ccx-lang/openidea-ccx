@@ -72,6 +72,7 @@ impl SyntaxProvider for Ccx {
 
 register_plugin!(Ccx, syntax, providers);
 
+mod manifest;
 mod navigation;
 mod syntax;
 
@@ -143,6 +144,17 @@ fn lex(text: &str) -> Lexed {
                 i = end;
             }
             b'_' | b'a'..=b'z' | b'A'..=b'Z' => {
+                // The manifest's `module-part name path` is one word there, and
+                // only there: elsewhere it is a subtraction.
+                if text[i..].starts_with("module-part") && opens_line(bytes, i) {
+                    let end = i + "module-part".len();
+                    if matches!(bytes.get(end), Some(b' ' | b'\t')) {
+                        tokens.push(token(i..end, Highlight::Keyword));
+                        module_path = true;
+                        i = end;
+                        continue;
+                    }
+                }
                 let end = word_end(bytes, i);
                 let word = &text[i..end];
                 if matches!(word, "module" | "import") {
@@ -170,6 +182,11 @@ fn lex(text: &str) -> Lexed {
         }
     }
     Lexed { tokens, literals }
+}
+
+/// Whether only blanks stand between `at` and the start of its line.
+fn opens_line(bytes: &[u8], at: usize) -> bool {
+    bytes[..at].iter().rev().find(|b| !matches!(b, b' ' | b'\t')).is_none_or(|b| *b == b'\n')
 }
 
 /// `abi::` — a word before `::` names a module (`qualified-name =

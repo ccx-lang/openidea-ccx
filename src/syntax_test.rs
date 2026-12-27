@@ -358,3 +358,12 @@ fn attributes_do_not_hide_the_declaration_behind_them() {
     found.sort();
     assert_eq!(found, ["fail"]);
 }
+
+#[test]
+fn a_typedef_of_an_enum_declares_its_constants() {
+    let text = "module m;\nexport typedef enum { I32, I64 = SIZE(1, 2) + BASE, PTR } Type;\ntypedef enum Mode { ON = 1, OFF, } Mode;\ntypedef struct { int a, b; } Pair;\ntypedef enum Mode Alias;\n";
+    let mut found = names(text);
+    found.sort();
+    // Only the constants: not what their values mention, nor a structure's fields.
+    assert_eq!(found, ["Alias", "I32", "I64", "Mode", "OFF", "ON", "PTR", "Pair", "Type"]);
+}

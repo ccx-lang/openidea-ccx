@@ -16,6 +16,7 @@ methods. The syntax is described in the [language reference](https://ccx-lang.gi
   - the C23 spellings CCX adopts: `bool`, `true`, `false`, `nullptr`,
     `static_assert`, `alignof`, `offsetof`, `unreachable`;
   - `foreach`, and the module words `module`, `import`, `as`, `export`, `impl`;
+  - `module-part`, the build manifest's directive, as one word;
   - the `#` directives: `#attr[...]`, `#test`, `#mutate[...]`;
   - `heap`, `weak` and `span` — coloured where an element type follows, left as
     ordinary identifiers elsewhere, so `span(1)` stays a function call.
@@ -131,8 +132,21 @@ imports every module it reaches, so `import ccx.types as types;` plus
 looked up in the caret's own file, which the language guarantees is where it is
 defined - `impl` may only extend a structure the module owns.
 
-The file is found by its own `module` line, and the glob only narrows the
-candidates - a prefix glob, because a module's name and its file's name are not
+A module can be several files: `module-part ccx.build src/build/cache.ccx` in the
+build manifest appends a file to the module `ccx.build`. The parts read as one
+file, so a part's bare names, structures and file-scope objects are looked up in
+the module's other files, its aliases come from the module file's `import`s (a
+part may not write any), and `build::name` from outside reaches a name in any
+part. Of a prototype in one file and a body in another, the body answers.
+
+Which files those are is read from the manifests at the project root (`*.ccx`
+there with `module name path` lines), since manifest paths are relative to it. The
+`module` line alone would not do: the per-platform alternatives of a module repeat
+it as well, and they do not see each other. Manifests that build a module from
+different files answer only with what they share.
+
+A module no manifest registers is found by its own `module` line, and the glob
+only narrows the candidates - a prefix glob, because a module's name and its file's name are not
 the same thing: `module runtime.args` lives in `runtime/args_api.ccx`, while
 `runtime/args.ccx` declares `runtime.args_impl`. A module split over platforms
 answers with every file that declares it (`heap_clear.ccx` and
@@ -165,8 +179,10 @@ in a `for` initialiser (`for (const struct Node *it = head; …)`) counts like a
 other. Anything else - an array element, a chain through a field, a call of a
 function that returns no structure - answers nothing rather than guessing.
 
-Measured over vm-build: 19,891 of its 28,565 member accesses resolve, with no
-answer pointing at a different name; the rest are the shapes above.
+In the 59 parts of vm-build, 16,270 of 20,067 member accesses resolve.
+
+Measured over vm-build before it was split into parts: 19,891 of its 28,565
+member accesses resolve, with no answer pointing at a different name; the rest are the shapes above.
 
 ## What it does not do yet
 
@@ -259,7 +275,8 @@ follow `.github/workflows/registry.yml` in `l0ng-ai/openidea-plugins` and
 | `src/lib.rs` | The lexer: `SyntaxProvider::highlights` and `::folding` |
 | `src/syntax.rs` | The declaration-level parser: tokens, declarations, structures, `impl` blocks |
 | `src/navigation.rs` | The definition provider: which name a caret reaches |
-| `src/lib_test.rs`, `src/syntax_test.rs`, `src/navigation_test.rs` | The unit tests of each file above |
+| `src/manifest.rs` | Which files make up a module, from the build manifest's `module` / `module-part` lines |
+| `src/lib_test.rs`, `src/syntax_test.rs`, `src/navigation_test.rs`, `src/manifest_test.rs` | The unit tests of each file above |
 | `examples/tokens.rs` | `cargo run --example tokens`: the tokens of a sample CCX file |
 | `examples/qualified.rs` | `cargo run --example qualified`: the same for `abi::memcpy` and friends |
 | `examples/preview.rs` | `cargo run --example preview -- <file.ccx> [lines]`: HTML spans, for judging a palette |
